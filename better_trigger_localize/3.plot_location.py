@@ -27,9 +27,12 @@ test_fluence = 4e-5 # erg/cm^2
 grb_theta = 45 # deg, in mass-model coordinate
 grb_phi   = 60 # deg, in mass-model coordinate
 
-table1 = np.array(pd.read_csv('./0.table/linear_big_typical1_response.csv')) # middle big
-table2 = np.array(pd.read_csv('./0.table/linear_big_typical2_response.csv')) # hard energy big
-table3 = np.array(pd.read_csv('./0.table/linear_big_typical3_response.csv')) # soft energy big
+effectiveArea_table_master_medium = np.array(pd.read_csv('./0.table/enlarged_EA_table_M_medium.csv'))
+effectiveArea_table_master_hard = np.array(pd.read_csv('./0.table/enlarged_EA_table_M_hard.csv'))
+effectiveArea_table_master_soft = np.array(pd.read_csv('./0.table/enlarged_EA_table_M_soft.csv'))
+effectiveArea_table_slave_medium = np.array(pd.read_csv('./0.table/enlarged_EA_table_S_medium.csv'))
+effectiveArea_table_slave_hard = np.array(pd.read_csv('./0.table/enlarged_EA_table_S_hard.csv'))
+effectiveArea_table_slave_soft = np.array(pd.read_csv('./0.table/enlarged_EA_table_S_soft.csv'))
 
 # HSL from 270deg, 100% & 50% to 270deg, 100% & 100%
 cmap = np.zeros([256, 4])
@@ -63,8 +66,30 @@ def eci2equatorial(input_x, input_y, input_z):
 
 # Load trigger output to extract bkg and src counts
 trigger_data = pd.read_csv(f'./2.trigger/trigger_output_{test_fluence}_{grb_theta}_{grb_phi}.csv')
-bkg_count = np.array(np.array(trigger_data)[0, 12: 12+8])
-src_count = np.array(np.array(trigger_data)[0, 4: 4+8])
+
+# Determine which unit's data to use
+src_count_sum_master = np.sum(np.array(trigger_data)[0, 8: 8+4])
+src_count_sum_slave = np.sum(np.array(trigger_data)[0, 4: 4+4])
+
+if src_count_sum_master > src_count_sum_slave:
+    table1 = effectiveArea_table_master_medium
+    table2 = effectiveArea_table_master_hard
+    table3 = effectiveArea_table_master_soft
+    effective_area_table1 = table1[:, 7: 7+4]
+    effective_area_table2 = table2[:, 7: 7+4]
+    effective_area_table3 = table3[:, 7: 7+4]
+    bkg_count = np.array(np.array(trigger_data)[0, 16: 16+4])
+    src_count = np.array(np.array(trigger_data)[0, 8: 8+4]) 
+else:
+    table1 = effectiveArea_table_slave_medium
+    table2 = effectiveArea_table_slave_hard
+    table3 = effectiveArea_table_slave_soft
+    effective_area_table1 = table1[:, 3: 3+4]
+    effective_area_table2 = table2[:, 3: 3+4]
+    effective_area_table3 = table3[:, 3: 3+4]
+    bkg_count = np.array(np.array(trigger_data)[0, 12: 12+4])
+    src_count = np.array(np.array(trigger_data)[0, 4: 4+4]) 
+
 total_count = bkg_count + src_count
 
 # Mesh data to fit
@@ -72,21 +97,21 @@ src_count_mesh, _ = np.meshgrid(src_count, np.arange(0, len(table1)))
 total_count_mesh, _ = np.meshgrid(total_count, np.arange(0, len(table1)))
 
 # Calculate Chi-squared, (S - N*T)^2 / O
-n1 = np.sum(src_count_mesh * table1[:, 3:11] / total_count_mesh, 1) / \
-     np.sum(table1[:, 3:11]**2 / total_count_mesh, 1)
+n1 = np.sum(src_count_mesh * effective_area_table1 / total_count_mesh, 1) / \
+     np.sum(effective_area_table1**2 / total_count_mesh, 1)
 chi_square1 = np.sum(src_count_mesh**2 / total_count_mesh, 1) \
-              - 2 * n1 * np.sum(src_count_mesh * table1[:, 3:11] / total_count_mesh, 1) \
-              + n1**2 * np.sum(table1[:, 3:11]**2 / total_count_mesh, 1)
-n2 = np.sum(src_count_mesh * table2[:, 3:11] / total_count_mesh, 1) / \
-     np.sum(table2[:, 3:11]**2 / total_count_mesh, 1)
+              - 2 * n1 * np.sum(src_count_mesh * effective_area_table1 / total_count_mesh, 1) \
+              + n1**2 * np.sum(effective_area_table1**2 / total_count_mesh, 1)
+n2 = np.sum(src_count_mesh * effective_area_table2 / total_count_mesh, 1) / \
+     np.sum(effective_area_table2**2 / total_count_mesh, 1)
 chi_square2 = np.sum(src_count_mesh**2 / total_count_mesh, 1) \
-              - 2 * n2 * np.sum(src_count_mesh * table2[:, 3:11] / total_count_mesh, 1) \
-              + n2**2 * np.sum(table2[:, 3:11]**2 / total_count_mesh, 1)
-n3 = np.sum(src_count_mesh * table3[:, 3:11] / total_count_mesh, 1) / \
-     np.sum(table3[:, 3:11]**2 / total_count_mesh, 1)
+              - 2 * n2 * np.sum(src_count_mesh * effective_area_table2 / total_count_mesh, 1) \
+              + n2**2 * np.sum(effective_area_table2**2 / total_count_mesh, 1)
+n3 = np.sum(src_count_mesh * effective_area_table3 / total_count_mesh, 1) / \
+     np.sum(effective_area_table3**2 / total_count_mesh, 1)
 chi_square3 = np.sum(src_count_mesh**2 / total_count_mesh, 1) \
-              - 2 * n3 * np.sum(src_count_mesh * table3[:, 3:11] / total_count_mesh, 1) \
-              + n3**2 * np.sum(table3[:, 3:11]**2 / total_count_mesh, 1)
+              - 2 * n3 * np.sum(src_count_mesh * effective_area_table3 / total_count_mesh, 1) \
+              + n3**2 * np.sum(effective_area_table3**2 / total_count_mesh, 1)
 
 # Find the best fit
 which_table = np.argmin(np.array([np.min(chi_square1), np.min(chi_square2), np.min(chi_square3)]))
