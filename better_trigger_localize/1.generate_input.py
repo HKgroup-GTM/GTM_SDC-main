@@ -162,7 +162,7 @@ lightcurve.to_csv(f'./1.input/lightcurve_{test_fluence}_{grb_theta}_{grb_phi}.cs
 satellite_attitude         = pd.DataFrame()
 satellite_attitude['Time'] = np.linspace(0, total_duration, 100+1)
 satellite_attitude['Qw']   = np.ones(100+1) * np.sqrt(0.5)
-satellite_attitude['Qx']   = np.ones(100+1) * -np.sqrt(0.5)
+satellite_attitude['Qx']   = np.ones(100+1) * -np.sqrt(0.5)        # a 180-degree rotation around the x-axis"
 satellite_attitude['Qy']   = np.zeros(100+1)
 satellite_attitude['Qz']   = np.zeros(100+1)
 satellite_attitude['ECIx'] = np.ones(100+1) * -12.32691165665816
