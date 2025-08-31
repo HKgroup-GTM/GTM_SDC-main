@@ -27,6 +27,7 @@ test_fluence = 4e-5 # erg/cm^2
 grb_theta = 45 # deg, in mass-model coordinate
 grb_phi   = 60 # deg, in mass-model coordinate
 
+# The Path of the Effective Area Table
 effectiveArea_table_master_medium = np.array(pd.read_csv('./0.table/enlarged_EA_table_M_medium.csv'))
 effectiveArea_table_master_hard = np.array(pd.read_csv('./0.table/enlarged_EA_table_M_hard.csv'))
 effectiveArea_table_master_soft = np.array(pd.read_csv('./0.table/enlarged_EA_table_M_soft.csv'))
@@ -75,18 +76,18 @@ if src_count_sum_master > src_count_sum_slave:
     table1 = effectiveArea_table_master_medium
     table2 = effectiveArea_table_master_hard
     table3 = effectiveArea_table_master_soft
-    effective_area_table1 = table1[:, 7: 7+4]
-    effective_area_table2 = table2[:, 7: 7+4]
-    effective_area_table3 = table3[:, 7: 7+4]
+    effective_area_table_value1 = table1[:, 7: 7+4]
+    effective_area_table_value2 = table2[:, 7: 7+4]
+    effective_area_table_value3 = table3[:, 7: 7+4]
     bkg_count = np.array(np.array(trigger_data)[0, 16: 16+4])
     src_count = np.array(np.array(trigger_data)[0, 8: 8+4]) 
 else:
     table1 = effectiveArea_table_slave_medium
     table2 = effectiveArea_table_slave_hard
     table3 = effectiveArea_table_slave_soft
-    effective_area_table1 = table1[:, 3: 3+4]
-    effective_area_table2 = table2[:, 3: 3+4]
-    effective_area_table3 = table3[:, 3: 3+4]
+    effective_area_table_value1 = table1[:, 3: 3+4]
+    effective_area_table_value2 = table2[:, 3: 3+4]
+    effective_area_table_value3 = table3[:, 3: 3+4]
     bkg_count = np.array(np.array(trigger_data)[0, 12: 12+4])
     src_count = np.array(np.array(trigger_data)[0, 4: 4+4]) 
 
@@ -97,21 +98,21 @@ src_count_mesh, _ = np.meshgrid(src_count, np.arange(0, len(table1)))
 total_count_mesh, _ = np.meshgrid(total_count, np.arange(0, len(table1)))
 
 # Calculate Chi-squared, (S - N*T)^2 / O
-n1 = np.sum(src_count_mesh * effective_area_table1 / total_count_mesh, 1) / \
-     np.sum(effective_area_table1**2 / total_count_mesh, 1)
+n1 = np.sum(src_count_mesh * effective_area_table_value1 / total_count_mesh, 1) / \
+     np.sum(effective_area_table_value1**2 / total_count_mesh, 1)
 chi_square1 = np.sum(src_count_mesh**2 / total_count_mesh, 1) \
-              - 2 * n1 * np.sum(src_count_mesh * effective_area_table1 / total_count_mesh, 1) \
-              + n1**2 * np.sum(effective_area_table1**2 / total_count_mesh, 1)
-n2 = np.sum(src_count_mesh * effective_area_table2 / total_count_mesh, 1) / \
-     np.sum(effective_area_table2**2 / total_count_mesh, 1)
+              - 2 * n1 * np.sum(src_count_mesh * effective_area_table_value1 / total_count_mesh, 1) \
+              + n1**2 * np.sum(effective_area_table_value1**2 / total_count_mesh, 1)
+n2 = np.sum(src_count_mesh * effective_area_table_value2 / total_count_mesh, 1) / \
+     np.sum(effective_area_table_value2**2 / total_count_mesh, 1)
 chi_square2 = np.sum(src_count_mesh**2 / total_count_mesh, 1) \
-              - 2 * n2 * np.sum(src_count_mesh * effective_area_table2 / total_count_mesh, 1) \
-              + n2**2 * np.sum(effective_area_table2**2 / total_count_mesh, 1)
-n3 = np.sum(src_count_mesh * effective_area_table3 / total_count_mesh, 1) / \
-     np.sum(effective_area_table3**2 / total_count_mesh, 1)
+              - 2 * n2 * np.sum(src_count_mesh * effective_area_table_value2 / total_count_mesh, 1) \
+              + n2**2 * np.sum(effective_area_table_value2**2 / total_count_mesh, 1)
+n3 = np.sum(src_count_mesh * effective_area_table_value3 / total_count_mesh, 1) / \
+     np.sum(effective_area_table_value3**2 / total_count_mesh, 1)
 chi_square3 = np.sum(src_count_mesh**2 / total_count_mesh, 1) \
-              - 2 * n3 * np.sum(src_count_mesh * effective_area_table3 / total_count_mesh, 1) \
-              + n3**2 * np.sum(effective_area_table3**2 / total_count_mesh, 1)
+              - 2 * n3 * np.sum(src_count_mesh * effective_area_table_value3 / total_count_mesh, 1) \
+              + n3**2 * np.sum(effective_area_table_value3**2 / total_count_mesh, 1)
 
 # Find the best fit
 which_table = np.argmin(np.array([np.min(chi_square1), np.min(chi_square2), np.min(chi_square3)]))
@@ -163,7 +164,7 @@ table_ra = np.array([])
 table_dec = np.array([])
 for direction_idx in range(len(table)):
     q_table = Quaternion(0, table[direction_idx, 0], table[direction_idx, 1], table[direction_idx, 2])
-    q_table_eci = q_sc.inverse * q_table * q_sc
+    q_table_eci = q_sc.inverse * q_table * q_sc    # inverse rotation
     table_ra_temp, table_dec_temp = eci2equatorial(q_table_eci[1], q_table_eci[2], q_table_eci[3])
     table_ra = np.append(table_ra, table_ra_temp)
     table_dec = np.append(table_dec, table_dec_temp)
@@ -231,7 +232,7 @@ elif np.count_nonzero(np.abs(np.diff(horizon_ra))>300)==2:
     horizon_dec_2 = np.append(horizon_dec_2,np.linspace(horizon_dec_2[-1],horizon_dec_2[0],num=50))
 else:
     is_horizon_split = False
-    
+
 # Calculate position of sun (change with time, day is obvious)
 sun_coords = get_sun(Time(time_obj, scale='utc'))
 sun_ra = sun_coords.ra.degree
@@ -283,7 +284,7 @@ ax1.plot(milkyway_ra * (np.pi/180) - np.pi, milkyway_dec * (np.pi/180),
 ax1.scatter(milkyway_center_ra * (np.pi/180) - np.pi, milkyway_center_dec * (np.pi/180), 
             marker='o', s=100, color='silver', label='Center of Milkyway', zorder=5)
 
-# Plot distribution of location 
+# Plot the distribution of location 
 scatter = ax1.scatter(table_ra[plot_index] * (np.pi/180) - np.pi, table_dec[plot_index] * (np.pi/180), 
                       marker='o', s=10, c=chi_square[plot_index], edgecolors='none',
                       cmap=cmap, vmin=chi_min, vmax=chi_max, zorder=1)
@@ -298,7 +299,7 @@ ax1.tricontour(table_ra * (np.pi/180) - np.pi, table_dec * (np.pi/180),
                np.array(chi_square, dtype='float'), levels=[chi_min+2.3, chi_min+4.6, chi_min+9.6], 
                linewidths=1, colors='black', zorder=2)
 
-# Plot ground truth and bset fit 
+# Plot the ground truth and the best fit 
 ax1.scatter(real_grb_ra * (np.pi/180) - np.pi, real_grb_dec * (np.pi/180), 
             marker='x', s=100, linewidth=2, color='limegreen', label='Test Location (Ground Truth)', zorder=3)
 ax1.scatter(location_ra * (np.pi/180) - np.pi, location_dec * (np.pi/180), 
