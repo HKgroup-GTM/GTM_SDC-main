@@ -17,6 +17,8 @@ from skyfield.api import load, Distance, wgs84
 from astropy import units
 from astropy.time import Time
 from astropy.coordinates import get_sun, SkyCoord
+
+import localization_functions as lf
 #====================
 
 ### variable ###
@@ -29,11 +31,11 @@ grb_phi   = 60 # deg, in mass-model coordinate
 
 # The Path of the Effective Area Table
 effectiveArea_table_master_medium = np.array(pd.read_csv('./0.table/enlarged_EA_table_M_medium.csv'))
-effectiveArea_table_master_hard = np.array(pd.read_csv('./0.table/enlarged_EA_table_M_hard.csv'))
-effectiveArea_table_master_soft = np.array(pd.read_csv('./0.table/enlarged_EA_table_M_soft.csv'))
-effectiveArea_table_slave_medium = np.array(pd.read_csv('./0.table/enlarged_EA_table_S_medium.csv'))
-effectiveArea_table_slave_hard = np.array(pd.read_csv('./0.table/enlarged_EA_table_S_hard.csv'))
-effectiveArea_table_slave_soft = np.array(pd.read_csv('./0.table/enlarged_EA_table_S_soft.csv'))
+effectiveArea_table_master_hard   = np.array(pd.read_csv('./0.table/enlarged_EA_table_M_hard.csv'))
+effectiveArea_table_master_soft   = np.array(pd.read_csv('./0.table/enlarged_EA_table_M_soft.csv'))
+effectiveArea_table_slave_medium  = np.array(pd.read_csv('./0.table/enlarged_EA_table_S_medium.csv'))
+effectiveArea_table_slave_hard    = np.array(pd.read_csv('./0.table/enlarged_EA_table_S_hard.csv'))
+effectiveArea_table_slave_soft    = np.array(pd.read_csv('./0.table/enlarged_EA_table_S_soft.csv'))
 
 # HSL from 270deg, 100% & 50% to 270deg, 100% & 100%
 cmap = np.zeros([256, 4])
@@ -42,25 +44,6 @@ cmap[:, 1] = np.linspace(0/256  , 255/256, 256) # G start to end
 cmap[:, 2] = np.linspace(255/256, 255/256, 256) # B start to end
 cmap[:, 3] = np.flip(np.linspace(0.9, 0.9, 256)) # A start to end
 cmap = ListedColormap(cmap)
-
-#====================
-
-### function ###
-def spherical2cartesian(input_theta, input_phi): # [deg]
-    output_x = np.sin(input_theta * (np.pi/180)) * np.cos(input_phi * (np.pi/180))
-    output_y = np.sin(input_theta * (np.pi/180)) * np.sin(input_phi * (np.pi/180))
-    output_z = np.cos(input_theta * (np.pi/180))
-    return np.array([output_x, output_y, output_z])
-
-def cartesian2spherical(input_x, input_y, input_z):
-    output_theta = np.arctan2(np.sqrt(input_x**2 + input_y**2), input_z) * (180/np.pi) # always work
-    output_phi   = np.arctan2(input_y, input_x) * (180/np.pi)
-    return np.array([output_theta, output_phi]) # [deg]
-
-def eci2equatorial(input_x, input_y, input_z):
-    output_ra  = np.mod(np.arctan2(input_y, input_x) * (180/np.pi), 360) # phi in 0 to 360
-    output_dec = np.arctan2(input_z, np.sqrt(input_x**2 + input_y**2)) * (180/np.pi) # theta in -90 to 90
-    return output_ra, output_dec # [deg]
 #====================
 
 ### main ###
@@ -116,58 +99,88 @@ chi_square3 = np.sum(src_count_mesh**2 / total_count_mesh, 1) \
 
 # Find the best fit
 which_table = np.argmin(np.array([np.min(chi_square1), np.min(chi_square2), np.min(chi_square3)]))
-if which_table == 0:
-    table        = table1
-    chi_min_idx  = np.argmin(chi_square1)
-    chi_square   = chi_square1
-    location_xyz = table1[chi_min_idx, 0:3]
-elif which_table == 1:
-    table        = table2
-    chi_min_idx  = np.argmin(chi_square2)
-    chi_square   = chi_square2
-    location_xyz = table2[chi_min_idx, 0:3]
-elif which_table == 2:
-    table        = table3
-    chi_min_idx  = np.argmin(chi_square3)
-    chi_square   = chi_square3
-    location_xyz = table3[chi_min_idx, 0:3]
-location_theta, location_phi  = cartesian2spherical(location_xyz[0], location_xyz[1], location_xyz[2])
+if which_table == 0:      # Medium
+    table         = table1
+    spectrum_type = 'Medium'
+    chi_min_idx   = np.argmin(chi_square1)
+    chi_square    = chi_square1
+    location_xyz  = table1[chi_min_idx, 0:3]
+elif which_table == 1:    # Hard
+    table         = table2
+    spectrum_type = 'Hard'
+    chi_min_idx   = np.argmin(chi_square2)
+    chi_square    = chi_square2
+    location_xyz  = table2[chi_min_idx, 0:3]
+elif which_table == 2:    # Soft
+    table         = table3
+    spectrum_type = 'Soft'
+    chi_min_idx   = np.argmin(chi_square3)
+    chi_square    = chi_square3
+    location_xyz  = table3[chi_min_idx, 0:3]
+location_theta, location_phi  = lf.cartesian2spherical(location_xyz[0], location_xyz[1], location_xyz[2])
 
 # Load real GRB info. to compare best fit
 real_grb_info = pd.read_csv(f'./1.input/real_grb_info_{test_fluence}_{grb_theta}_{grb_phi}.csv')
 real_grb_table = real_grb_info['Table Number'][0]
+if real_grb_table == 1:
+    real_spectrum_type = 'Medium'
+elif real_grb_table == 2:
+    real_spectrum_type = 'Hard'
+elif real_grb_table == 3:
+    real_spectrum_type = 'Soft'
 real_grb_theta = real_grb_info['GRB Theta (TASA)'][0]
 real_grb_phi = real_grb_info['GRB Phi (TASA)'][0]
-real_grb_x, real_grb_y, real_grb_z  = spherical2cartesian(real_grb_theta, real_grb_phi)
+real_grb_x, real_grb_y, real_grb_z  = lf.spherical2cartesian(real_grb_theta, real_grb_phi)
 print('real_table:', real_grb_table)
+print('real_spectrum_type:', real_spectrum_type)
 print('real_theta:', real_grb_theta)
 print('real_phi:', real_grb_phi)
 print('fit_table:', which_table+1)
+print('fit_spectrum_type:', spectrum_type)
 print('fit_theta:', location_theta)
 print('fit_phi:', location_phi)
 print('====================')
 
-# Deal with rotation by quaternion for GRB and table, and transform to Ra & Dec
+# Deal with the rotation by quaternion for GRB and the table then transform to Ra & Dec
 q_sc = Quaternion(trigger_data['Qw'][0], trigger_data['Qx'][0], trigger_data['Qy'][0], trigger_data['Qz'][0])
 q_real_grb = Quaternion(0, real_grb_x, real_grb_y, real_grb_z)
 q_location = Quaternion(0, location_xyz[0], location_xyz[1], location_xyz[2])
 q_real_grb_eci = q_sc.inverse * q_real_grb * q_sc
 q_location_eci = q_sc.inverse * q_location * q_sc
-real_grb_ra, real_grb_dec = eci2equatorial(q_real_grb_eci[1], q_real_grb_eci[2], q_real_grb_eci[3])
-location_ra, location_dec = eci2equatorial(q_location_eci[1], q_location_eci[2], q_location_eci[3])
+real_grb_ra, real_grb_dec = lf.eci2equatorial(q_real_grb_eci[1], q_real_grb_eci[2], q_real_grb_eci[3])
+location_ra, location_dec = lf.eci2equatorial(q_location_eci[1], q_location_eci[2], q_location_eci[3])
 print('real_ra:', real_grb_ra)
 print('real_dec:', real_grb_dec)
 print('fit_ra:', location_ra)
 print('fit_dec:', location_dec)
 print('====================')
+
 table_ra = np.array([])
 table_dec = np.array([])
 for direction_idx in range(len(table)):
     q_table = Quaternion(0, table[direction_idx, 0], table[direction_idx, 1], table[direction_idx, 2])
     q_table_eci = q_sc.inverse * q_table * q_sc    # inverse rotation
-    table_ra_temp, table_dec_temp = eci2equatorial(q_table_eci[1], q_table_eci[2], q_table_eci[3])
+    table_ra_temp, table_dec_temp = lf.eci2equatorial(q_table_eci[1], q_table_eci[2], q_table_eci[3])
     table_ra = np.append(table_ra, table_ra_temp)
     table_dec = np.append(table_dec, table_dec_temp)
+
+# Save the GRB information into CSV
+fitted_GRB_info = {
+    'fit_ra'            : location_ra,
+    'fit_dec'           : location_dec,
+    'fit_spectrum_type' : spectrum_type,
+    'fit_theta'         : location_theta,
+    'fit_phi'           : location_phi,
+    'fit_table'         : which_table+1,
+    'real_ra'           : real_grb_ra,
+    'real_dec'          : real_grb_dec,
+    'real_spectrum_type': real_spectrum_type,
+    'real_theta'        : real_grb_theta,
+    'real_phi'          : real_grb_phi,
+    'real_table'        : real_grb_table
+}
+df_fitted_GRB_info = pd.DataFrame(fitted_GRB_info)
+df_fitted_GRB_info.to_csv('fitted_GRB_info.csv', index=False)
 
 # Select time arbitrary
 time_obj = datetime.strptime('2024_02_07_00_00_00.000000', '%Y_%m_%d_%H_%M_%S.%f')
@@ -185,7 +198,7 @@ earth_r = np.sqrt(
             (trigger_data['ECIz']*1000)**2])
     )
 earth_eci = np.array([-trigger_data['ECIx'], -trigger_data['ECIy'], -trigger_data['ECIz']])
-earth_ra, earth_dec = eci2equatorial(earth_eci[0], earth_eci[1], earth_eci[2])
+earth_ra, earth_dec = lf.eci2equatorial(earth_eci[0], earth_eci[1], earth_eci[2])
 
 # Infer earth obstacle (not yet check detail, looks correct!!!)
 obstacle_angle = (90 - np.arccos(earth_r / (earth_r + sc_height)) * (180/np.pi)) * (np.pi/180)
@@ -200,12 +213,12 @@ horizon_z = -(np.sin(obstacle_angle)*np.sin(-earth_dec/180*np.pi+np.pi*0.5))*np.
             + np.cos(obstacle_angle)*np.cos(-earth_dec/180*np.pi+np.pi*0.5)
 horizon_ra = np.array([])
 horizon_dec = np.array([])
+
 for horizon_idx in range(len(horizon_x)):
-    horizon_ra_temp, horizon_dec_temp = eci2equatorial(horizon_x[horizon_idx],
-                                                       horizon_y[horizon_idx],
-                                                       horizon_z[horizon_idx])
+    horizon_ra_temp, horizon_dec_temp = lf.eci2equatorial(horizon_x[horizon_idx], horizon_y[horizon_idx], horizon_z[horizon_idx])
     horizon_ra = np.append(horizon_ra, horizon_ra_temp)
     horizon_dec = np.append(horizon_dec, horizon_dec_temp)
+
 if np.count_nonzero(np.abs(np.diff(horizon_ra))>300)==1:
     is_horizon_split = False
     horizon_dec = horizon_dec[np.argsort(horizon_ra)]
@@ -295,9 +308,12 @@ cbar = fig1.colorbar(scatter,
 cbar.ax.tick_params(direction='in', length=10, width=2, color='black', labelsize=10)
 cbar.set_label('Chi-Squared', fontsize=10, weight='bold')
 cbar.ax.set_position([0.14, 0.10, 0.45, 0.03])  # [left, bottom, width, height]
-ax1.tricontour(table_ra * (np.pi/180) - np.pi, table_dec * (np.pi/180), 
-               np.array(chi_square, dtype='float'), levels=[chi_min+2.3, chi_min+4.6, chi_min+9.6], 
-               linewidths=1, colors='black', zorder=2)
+contour_3sigma = ax1.tricontour(table_ra * (np.pi/180) - np.pi, table_dec * (np.pi/180), 
+                                np.array(chi_square, dtype='float'), levels=[chi_min+2.3, chi_min+4.6, chi_min+9.6], 
+                                linewidths=1, colors='black', zorder=2)
+
+# Save the direction data points inside the 3-sigma contour and the spectrum type of the best fit
+lf.save_points_inside_outer_contour(contour_3sigma, table_ra, table_dec, output_filename='equatorial_direction_points_inside_3sigma.csv')
 
 # Plot the ground truth and the best fit 
 ax1.scatter(real_grb_ra * (np.pi/180) - np.pi, real_grb_dec * (np.pi/180), 
