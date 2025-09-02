@@ -30,12 +30,13 @@ grb_theta = 45 # deg, in mass-model coordinate
 grb_phi   = 60 # deg, in mass-model coordinate
 
 # The Path of the Effective Area Table
-effectiveArea_table_master_medium = np.array(pd.read_csv('./0.table/enlarged_EA_table_M_medium.csv'))
-effectiveArea_table_master_hard   = np.array(pd.read_csv('./0.table/enlarged_EA_table_M_hard.csv'))
-effectiveArea_table_master_soft   = np.array(pd.read_csv('./0.table/enlarged_EA_table_M_soft.csv'))
-effectiveArea_table_slave_medium  = np.array(pd.read_csv('./0.table/enlarged_EA_table_S_medium.csv'))
-effectiveArea_table_slave_hard    = np.array(pd.read_csv('./0.table/enlarged_EA_table_S_hard.csv'))
-effectiveArea_table_slave_soft    = np.array(pd.read_csv('./0.table/enlarged_EA_table_S_soft.csv'))
+## Testing -> Using the original tables for now
+effectiveArea_table_master_medium = np.array(pd.read_csv('./0.table/linear_big_typical1_response.csv'))
+effectiveArea_table_master_hard   = np.array(pd.read_csv('./0.table/linear_big_typical2_response.csv'))
+effectiveArea_table_master_soft   = np.array(pd.read_csv('./0.table/linear_big_typical3_response.csv'))
+effectiveArea_table_slave_medium  = np.array(pd.read_csv('./0.table/linear_big_typical1_response.csv'))
+effectiveArea_table_slave_hard    = np.array(pd.read_csv('./0.table/linear_big_typical2_response.csv'))
+effectiveArea_table_slave_soft    = np.array(pd.read_csv('./0.table/linear_big_typical3_response.csv'))
 
 # HSL from 270deg, 100% & 50% to 270deg, 100% & 100%
 cmap = np.zeros([256, 4])
@@ -179,7 +180,7 @@ fitted_GRB_info = {
     'real_phi'          : real_grb_phi,
     'real_table'        : real_grb_table
 }
-df_fitted_GRB_info = pd.DataFrame(fitted_GRB_info)
+df_fitted_GRB_info = pd.DataFrame(fitted_GRB_info, index=[0])
 df_fitted_GRB_info.to_csv('fitted_GRB_info.csv', index=False)
 
 # Select time arbitrary
@@ -340,7 +341,8 @@ fig1.legend([handles[i] for i in legend_order_list], [labels[i] for i in legend_
             , bbox_to_anchor=(0.85, 0.03), fontsize=8, borderpad=0.5, labelspacing=0.4, handlelength=1.5)
 plt.title('All Sky Map', fontsize=25, weight='bold', loc='center', pad=20)
 
-fig1.savefig(f'./3.location/sky_map_{test_fluence}_{grb_theta}_{grb_phi}.png', bbox_inches='tight', dpi=300)
-plt.show(fig1)
+#fig1.savefig(f'./3.location/sky_map_{test_fluence}_{grb_theta}_{grb_phi}.png', bbox_inches='tight', dpi=300)
+fig1.savefig(f'./Test_for_RL/sky_map_{test_fluence}_{grb_theta}_{grb_phi}_09021830.png', bbox_inches='tight', dpi=300)    # Testing
+plt.show()
 plt.close(fig1)
 #====================
