@@ -24,7 +24,7 @@ import localization_functions as lf
 ### variable ###
 
 # GRB properties
-# test_fluence = 4e-6 # erg/cm^2
+#test_fluence = 4e-6 # erg/cm^2
 test_fluence = 4e-5 # erg/cm^2
 grb_theta = 45 # deg, in mass-model coordinate
 grb_phi   = 60 # deg, in mass-model coordinate
@@ -106,18 +106,21 @@ if which_table == 0:      # Medium
     chi_min_idx   = np.argmin(chi_square1)
     chi_square    = chi_square1
     location_xyz  = table1[chi_min_idx, 0:3]
+    best_fit_N    = n1[chi_min_idx]
 elif which_table == 1:    # Hard
     table         = table2
     spectrum_type = 'Hard'
     chi_min_idx   = np.argmin(chi_square2)
     chi_square    = chi_square2
     location_xyz  = table2[chi_min_idx, 0:3]
+    best_fit_N    = n2[chi_min_idx]
 elif which_table == 2:    # Soft
     table         = table3
     spectrum_type = 'Soft'
     chi_min_idx   = np.argmin(chi_square3)
     chi_square    = chi_square3
     location_xyz  = table3[chi_min_idx, 0:3]
+    best_fit_N    = n3[chi_min_idx]
 location_theta, location_phi  = lf.cartesian2spherical(location_xyz[0], location_xyz[1], location_xyz[2])
 
 # Load real GRB info. to compare best fit
@@ -170,6 +173,7 @@ fitted_GRB_info = {
     'fit_ra'            : location_ra,
     'fit_dec'           : location_dec,
     'fit_spectrum_type' : spectrum_type,
+    'fit_N'             : best_fit_N,
     'fit_theta'         : location_theta,
     'fit_phi'           : location_phi,
     'fit_table'         : which_table+1,
@@ -181,7 +185,7 @@ fitted_GRB_info = {
     'real_table'        : real_grb_table
 }
 df_fitted_GRB_info = pd.DataFrame(fitted_GRB_info, index=[0])
-df_fitted_GRB_info.to_csv('fitted_GRB_info.csv', index=False)
+df_fitted_GRB_info.to_csv(f'fitted_GRB_info_{test_fluence}_{grb_theta}_{grb_phi}.csv', index=False)
 
 # Select time arbitrary
 time_obj = datetime.strptime('2024_02_07_00_00_00.000000', '%Y_%m_%d_%H_%M_%S.%f')
@@ -314,7 +318,7 @@ contour_3sigma = ax1.tricontour(table_ra * (np.pi/180) - np.pi, table_dec * (np.
                                 linewidths=1, colors='black', zorder=2)
 
 # Save the direction data points inside the 3-sigma contour and the spectrum type of the best fit
-lf.save_points_inside_outer_contour(contour_3sigma, table_ra, table_dec, output_filename='equatorial_direction_points_inside_3sigma.csv')
+lf.save_points_inside_outer_contour(contour_3sigma, table_ra, table_dec, output_filename=f'equatorial_direction_points_inside_3sigma_{test_fluence}_{grb_theta}_{grb_phi}.csv')
 
 # Plot the ground truth and the best fit 
 ax1.scatter(real_grb_ra * (np.pi/180) - np.pi, real_grb_dec * (np.pi/180), 
@@ -342,7 +346,7 @@ fig1.legend([handles[i] for i in legend_order_list], [labels[i] for i in legend_
 plt.title('All Sky Map', fontsize=25, weight='bold', loc='center', pad=20)
 
 #fig1.savefig(f'./3.location/sky_map_{test_fluence}_{grb_theta}_{grb_phi}.png', bbox_inches='tight', dpi=300)
-fig1.savefig(f'./Test_for_RL/sky_map_{test_fluence}_{grb_theta}_{grb_phi}_09021830.png', bbox_inches='tight', dpi=300)    # Testing
+fig1.savefig(f'./Test_for_RL/sky_map_{test_fluence}_{grb_theta}_{grb_phi}_0902_1.png', bbox_inches='tight', dpi=300)    # Testing
 plt.show()
 plt.close(fig1)
 #====================
