@@ -21,7 +21,9 @@ from scipy.stats import poisson
 
 # GRB properties
 # test_fluence = 4e-6 # erg/cm^2
-test_fluence = 4e-5 # erg/cm^2
+#test_fluence = 4e-5 # erg/cm^2
+test_fluence = 9e-6
+
 grb_theta = 45 # deg, in mass-model coordinate
 grb_phi   = 60 # deg, in mass-model coordinate
 

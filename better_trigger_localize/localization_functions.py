@@ -3,6 +3,7 @@ from matplotlib.path import Path
 import numpy as np
 
 
+#----- Coordinate transformation functions -----#
 def spherical2cartesian(input_theta, input_phi): # [deg]
     output_x = np.sin(input_theta * (np.pi/180)) * np.cos(input_phi * (np.pi/180))
     output_y = np.sin(input_theta * (np.pi/180)) * np.sin(input_phi * (np.pi/180))
@@ -20,6 +21,20 @@ def eci2equatorial(input_x, input_y, input_z):
     output_ra  = np.mod(np.arctan2(input_y, input_x) * (180/np.pi), 360) # phi in 0 to 360
     output_dec = np.arctan2(input_z, np.sqrt(input_x**2 + input_y**2)) * (180/np.pi) # theta in -90 to 90
     return output_ra, output_dec # [deg]
+
+
+#----- Spectral model functions -----#
+def SpectrumModel_CPL(E, alpha, E_peak):
+    return E**alpha * np.exp(- (E * (2 + alpha)) / (E_peak))    # Ignoring the normalization coefficient
+
+
+#----- Other utility functions -----#
+def wrap_ra_to_center(ra_deg, center_deg):
+    """
+    Rotate RA so that center_deg becomes the center at 0, 
+    result is in the range [-180, 180].
+    """
+    return ((ra_deg - center_deg + 180) % 360) - 180
 
 
 def save_points_inside_outer_contour(contour, table_ra, table_dec, output_filename="points_inside_outer_contour.csv"):
@@ -69,3 +84,4 @@ def save_points_inside_outer_contour(contour, table_ra, table_dec, output_filena
     })
     df_inside.to_csv(output_filename, index=False)
     print(f"Outermost level {level:.2f}: {len(df_inside)} points saved to {output_filename}")
+

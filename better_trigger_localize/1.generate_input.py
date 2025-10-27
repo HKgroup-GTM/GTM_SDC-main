@@ -18,8 +18,10 @@ table_number = 1 # middle energy
 # table_number = 3 # soft energy
 
 # GRB properties
-test_fluence = 4e-6 # erg/cm^2
+#test_fluence = 4e-6 # erg/cm^2
 # test_fluence = 4e-5 # erg/cm^2
+test_fluence = 9e-6
+
 grb_type = 'LGRB'
 # grb_type = 'SGRB'
 # grb_random_direction = True

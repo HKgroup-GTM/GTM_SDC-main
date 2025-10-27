@@ -8,6 +8,7 @@ from datetime import datetime
 import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap
 plt.style.use('default')
+from matplotlib.path import Path
 
 from pyquaternion import Quaternion
 
@@ -24,8 +25,9 @@ import localization_functions as lf
 ### variable ###
 
 # GRB properties
-#test_fluence = 4e-6 # erg/cm^2
-test_fluence = 4e-5 # erg/cm^2
+test_fluence = 4e-6 # erg/cm^2
+#test_fluence = 4e-5 # erg/cm^2
+#test_fluence = 9e-6 # erg/cm^2
 grb_theta = 45 # deg, in mass-model coordinate
 grb_phi   = 60 # deg, in mass-model coordinate
 
@@ -149,8 +151,8 @@ print('====================')
 q_sc = Quaternion(trigger_data['Qw'][0], trigger_data['Qx'][0], trigger_data['Qy'][0], trigger_data['Qz'][0])
 q_real_grb = Quaternion(0, real_grb_x, real_grb_y, real_grb_z)
 q_location = Quaternion(0, location_xyz[0], location_xyz[1], location_xyz[2])
-q_real_grb_eci = q_sc.inverse * q_real_grb * q_sc
-q_location_eci = q_sc.inverse * q_location * q_sc
+q_real_grb_eci = q_sc * q_real_grb * q_sc.inverse
+q_location_eci = q_sc * q_location * q_sc.inverse
 real_grb_ra, real_grb_dec = lf.eci2equatorial(q_real_grb_eci[1], q_real_grb_eci[2], q_real_grb_eci[3])
 location_ra, location_dec = lf.eci2equatorial(q_location_eci[1], q_location_eci[2], q_location_eci[3])
 print('real_ra:', real_grb_ra)
@@ -163,7 +165,7 @@ table_ra = np.array([])
 table_dec = np.array([])
 for direction_idx in range(len(table)):
     q_table = Quaternion(0, table[direction_idx, 0], table[direction_idx, 1], table[direction_idx, 2])
-    q_table_eci = q_sc.inverse * q_table * q_sc    # inverse rotation
+    q_table_eci = q_sc * q_table * q_sc.inverse
     table_ra_temp, table_dec_temp = lf.eci2equatorial(q_table_eci[1], q_table_eci[2], q_table_eci[3])
     table_ra = np.append(table_ra, table_ra_temp)
     table_dec = np.append(table_dec, table_dec_temp)
@@ -313,9 +315,146 @@ cbar = fig1.colorbar(scatter,
 cbar.ax.tick_params(direction='in', length=10, width=2, color='black', labelsize=10)
 cbar.set_label('Chi-Squared', fontsize=10, weight='bold')
 cbar.ax.set_position([0.14, 0.10, 0.45, 0.03])  # [left, bottom, width, height]
+
+
+# Test
+levels = [chi_min + 2.3, chi_min + 4.6, chi_min + 9.6]  # 1σ, 2σ, 3σ
+
+# -----------------------------
+# 1. 先畫 3σ contour (僅取得 path，不顯示)
+# -----------------------------
+contour_3sigma = ax1.tricontour(
+    table_ra * (np.pi/180) - np.pi,
+    table_dec * (np.pi/180),
+    np.array(chi_square, dtype='float'),
+    levels=[levels[-1]],  # 3σ
+    linewidths=0, colors='none'
+)
+
+paths_3sigma_ndarray = contour_3sigma.allsegs[0]
+paths_3sigma = [Path(p) for p in paths_3sigma_ndarray]  # 轉成 Path
+
+# -----------------------------
+# 2. 計算每個 path 內的點數量，找最多點的區域
+# -----------------------------
+points = np.column_stack([
+    table_ra * (np.pi/180) - np.pi,
+    table_dec * (np.pi/180)
+])
+
+points_count_in_path = []
+for p in paths_3sigma:
+    mask = p.contains_points(points)
+    points_count_in_path.append(np.sum(mask))
+
+# 找最多點的 path
+main_idx = int(np.argmax(points_count_in_path))
+main_path = paths_3sigma[main_idx]
+
+# -----------------------------
+# 3. 過濾出最大點數 3σ 區域內的點
+# -----------------------------
+mask_in_main = main_path.contains_points(points)
+
+# -----------------------------
+# 4. 畫 contour
+# -----------------------------
+# 所有 3σ contour
+"""
+ax1.tricontour(
+    table_ra * (np.pi/180) - np.pi,
+    table_dec * (np.pi/180),
+    np.array(chi_square, dtype='float'),
+    levels=[levels[-1]],
+    colors='black', linewidths=1, zorder=2
+)
+"""
+
+# 僅在最大點數區域內畫 1σ、2σ contour
+ax1.tricontour(
+    table_ra[mask_in_main] * (np.pi/180) - np.pi,
+    table_dec[mask_in_main] * (np.pi/180),
+    np.array(chi_square, dtype=float)[mask_in_main],
+    levels=levels[:-1],
+    colors='black', linewidths=1, zorder=2
+)
+
+
+"""
+# 先畫 3σ contour (僅取得 path，不顯示)
+contour_3sigma = ax1.tricontour(
+    table_ra * (np.pi/180) - np.pi,
+    table_dec * (np.pi/180),
+    np.array(chi_square, dtype='float'),
+    levels=[levels[-1]],  # 3σ
+    linewidths=0, colors='none'
+)
+
+def polygon_area(x, y):
+    return 0.5 * np.abs(np.dot(x, np.roll(y,1)) - np.dot(y, np.roll(x,1)))
+
+paths_3sigma = contour_3sigma.collections[0].get_paths()
+areas = []
+for p in paths_3sigma:
+    v = p.vertices
+    if len(v) < 3:
+        areas.append(0.0)
+        continue
+    areas.append(polygon_area(v[:,0], v[:,1]))
+
+main_idx = int(np.argmax(areas))
+main_path = paths_3sigma[main_idx]  # 最大面積 3σ path
+
+# -----------------------------
+# 3. 過濾出最大 3σ 區域內的點
+# -----------------------------
+points = np.column_stack([
+    table_ra * (np.pi/180) - np.pi,
+    table_dec * (np.pi/180)
+])
+mask_in_main = main_path.contains_points(points)
+
+# -----------------------------
+# 4. 在最大 3σ 區域內畫 1σ, 2σ, 3σ contour (黑線)
+# -----------------------------
+ax1.tricontour(
+    table_ra * (np.pi/180) - np.pi,  # RA
+    table_dec * (np.pi/180),  # Dec
+    np.array(chi_square, dtype='float'),
+    levels=levels,
+    colors='black', linewidths=1, zorder=2
+)
+# 再畫 1σ, 2σ contour，只畫在最大 3σ 區域內的點
+ax1.tricontour(
+    table_ra[mask_in_main],
+    table_dec[mask_in_main],
+    np.array(chi_square, dtype=float)[mask_in_main],
+    levels=levels[:-1], colors='black', linewidths=1, zorder=2
+)
+"""
+
+"""
+# Deal with 3-sigma contour
+mask = chi_square < (chi_min + 9.6)
+if np.any(mask):
+    center_ra = np.median(table_ra[mask])
+else:
+    center_ra = np.median(table_ra)  # fallback if no points meet the condition
+
+ra_shifted = lf.wrap_ra_to_center(table_ra, center_ra)  # in degrees, range [-180, 180]
+# ra_plot = np.deg2rad(ra_shifted)   # for mollweide projection (radians in [-π, π])
+dec_plot = np.deg2rad(table_dec)
+
+contour_3sigma = ax1.tricontour(ra_plot, dec_plot, np.array(chi_square, dtype='float'),
+                                levels=[chi_min+2.3, chi_min+4.6, chi_min+9.6], 
+                                linewidths=1, colors='black', zorder=2)
+"""
+
+"""
 contour_3sigma = ax1.tricontour(table_ra * (np.pi/180) - np.pi, table_dec * (np.pi/180), 
                                 np.array(chi_square, dtype='float'), levels=[chi_min+2.3, chi_min+4.6, chi_min+9.6], 
                                 linewidths=1, colors='black', zorder=2)
+"""
 
 # Save the direction data points inside the 3-sigma contour and the spectrum type of the best fit
 lf.save_points_inside_outer_contour(contour_3sigma, table_ra, table_dec, output_filename=f'equatorial_direction_points_inside_3sigma_{test_fluence}_{grb_theta}_{grb_phi}.csv')
@@ -346,7 +485,7 @@ fig1.legend([handles[i] for i in legend_order_list], [labels[i] for i in legend_
 plt.title('All Sky Map', fontsize=25, weight='bold', loc='center', pad=20)
 
 #fig1.savefig(f'./3.location/sky_map_{test_fluence}_{grb_theta}_{grb_phi}.png', bbox_inches='tight', dpi=300)
-fig1.savefig(f'./Test_for_RL/sky_map_{test_fluence}_{grb_theta}_{grb_phi}_0902_1.png', bbox_inches='tight', dpi=300)    # Testing
+fig1.savefig(f'./Test_for_RL/sky_map_{test_fluence}_{grb_theta}_{grb_phi}_0903_11.png', bbox_inches='tight', dpi=300)    # Testing
 plt.show()
 plt.close(fig1)
 #====================

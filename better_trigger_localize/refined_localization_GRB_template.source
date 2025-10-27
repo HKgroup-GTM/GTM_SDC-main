@@ -1,0 +1,23 @@
+##
+ Version                 1
+ Geometry                {}
+
+ # Physics list
+ PhysicsListEM                       LivermorePol
+ PhysicsListEMActivateFluorescence   false
+
+ # Output formats
+ StoreCalibrated                         true
+ StoreSimulationInfo                     true
+ StoreSimulationInfoIonization           false
+ DiscretizeHits                          true
+
+ # Movements
+ Run                         testRun
+ testRun.FileName            refined_localization_GRB
+ testRun.Time                {}
+ testRun.Source              GRB
+ GRB.ParticleType            1
+ GRB.Beam                    FarFieldPointSource {} {}
+ GRB.Spectrum                File {}
+ GRB.Flux                    255.583
