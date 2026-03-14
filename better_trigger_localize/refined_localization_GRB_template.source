@@ -1,6 +1,6 @@
 ##
  Version                 1
- Geometry                {}
+ Geometry                {geometry}
 
  # Physics list
  PhysicsListEM                       LivermorePol
@@ -15,9 +15,9 @@
  # Movements
  Run                         testRun
  testRun.FileName            refined_localization_GRB
- testRun.Time                {}
+ testRun.Time                {grb_time}
  testRun.Source              GRB
  GRB.ParticleType            1
- GRB.Beam                    FarFieldPointSource {} {}
- GRB.Spectrum                File {}
- GRB.Flux                    255.583
+ GRB.Beam                    FarFieldPointSource {theta} {phi}
+ GRB.Spectrum                File {spectrum_file}
+ GRB.Flux                    {flux}

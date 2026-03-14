@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# Version: 2026/2/5
 
 ### package ###
 import numpy as np
@@ -19,13 +20,33 @@ from scipy.stats import poisson
 
 ### variable ###
 
-# GRB properties
-# test_fluence = 4e-6 # erg/cm^2
-#test_fluence = 4e-5 # erg/cm^2
-test_fluence = 9e-6
+# Select whether the input is self-defined or from effective area table
+is_self_defined_simulated_GRB = True    # False: from effective area table
 
-grb_theta = 45 # deg, in mass-model coordinate
-grb_phi   = 60 # deg, in mass-model coordinate
+# Select a spectrum type
+#table_number = 1 # medium energy
+# table_number = 2 # hard energy
+table_number = 3 # soft energy
+
+if table_number ==1:
+    spectrum_type = 'medium'
+elif table_number ==2:
+    spectrum_type = 'hard'
+elif table_number ==3:
+    spectrum_type = 'soft'
+
+if is_self_defined_simulated_GRB:
+    # Define GRB property parameters
+    table_number = None
+    spectrum_type = 'self-defined'
+
+# GRB properties
+#test_fluence = 4e-6 # erg/cm^2
+test_fluence = 4e-6 # erg/cm^2
+#test_fluence = 9e-6
+
+grb_theta = 135 # deg, in mass-model coordinate
+grb_phi   = 120 # deg, in mass-model coordinate
 
 # Time properties
 bin_size_list = [0.001, 0.002, 0.005 ,0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10] # s
@@ -45,6 +66,11 @@ sensor_list = ['NN', 'NP', 'NT', 'NB', 'PN', 'PP', 'PT', 'PB', 'N', 'P']
 
 ### function ###
 def fit_gkb(input_x, input_y, output_x):
+    # 檢查輸入是否為空
+    if len(input_x) == 0 or len(output_x) == 0:
+        print(f"Warning: Empty array! input_x len={len(input_x)}, output_x len={len(output_x)}")
+        return np.array([])
+    
     # Preprocess data x & y to standar distribution
     scaler_x, scaler_y = StandardScaler(), StandardScaler()
     train_x = scaler_x.fit_transform(input_x[..., None]) # [..., None] = .reshape(-1, 1) to match shape
@@ -62,9 +88,9 @@ def fit_gkb(input_x, input_y, output_x):
 ### main code ###
 
 # Load data
-real_grb_info = pd.read_csv(f'./1.input/real_grb_info_{test_fluence}_{grb_theta}_{grb_phi}.csv')
-lightcurve = pd.read_csv(f'./1.input/lightcurve_{test_fluence}_{grb_theta}_{grb_phi}.csv')
-satellite_attitude = pd.read_csv(f'./1.input/satellite_attitude_{test_fluence}_{grb_theta}_{grb_phi}.csv')
+real_grb_info = pd.read_csv(f'./1.input/real_grb_info_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}.csv')
+lightcurve = pd.read_csv(f'./1.input/lightcurve_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}.csv')
+satellite_attitude = pd.read_csv(f'./1.input/satellite_attitude_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}.csv')
 
 # Derive info from data
 utc = datetime.strptime(real_grb_info['UTC'][0], '%Y_%m_%d_%H_%M_%S.%f')
@@ -112,12 +138,13 @@ for is_shift in range(2):
 #%%
 
 # Plot min time bin, min R's time bin, and maybe 0.1 s (if bright enough)
-min_trigger_time_bin = np.min(trigger_info[:, 1])
+min_trigger_time_bin = np.min(trigger_info[:, 1])       # The smallest time bin with trigger
 min_R_time_bin = trigger_info[np.argmin(trigger_info[:, 3]), 1]
 if min_trigger_time_bin >= 0.1:
     plot_bin_list = [min_trigger_time_bin, min_R_time_bin]
 else:
     plot_bin_list = [min_trigger_time_bin, min_R_time_bin, 0.1]
+
 for bin_size in plot_bin_list:
     
     # Define time range
@@ -211,7 +238,7 @@ for bin_size in plot_bin_list:
     fig1.supxlabel('Time [s]', fontsize=10)
     fig1.supylabel('Count Rate [#/s]', fontsize=10)
     fig1.tight_layout()
-    fig1.savefig(f'./2.trigger/lightcurve_{test_fluence}_bin_{bin_size}s_{grb_theta}_{grb_phi}.png', dpi=300)
+    fig1.savefig(f'./2.trigger/lightcurve_{test_fluence}_bin_{bin_size}s_{grb_theta}_{grb_phi}_{spectrum_type}.png', dpi=300)
     plt.close(fig1)
     
 #%%
@@ -225,7 +252,7 @@ window_back     = last_trigger_time + trigger_forward_time
 # Find most significant data
 min_R_data = int(trigger_info[np.argmin(trigger_info[:, 3]), 2])
 
-# Extract useful data from most significance
+# Extract useful data from the sensor that carrying the most significance data
 hist, bin_edges = np.histogram(sensor_data[min_R_data], 
                                bins=np.arange(0, real_total_duration+min_trigger_time_bin, min_trigger_time_bin), 
                                density=False)
@@ -236,13 +263,41 @@ hist, bin_edges = np.histogram(sensor_data[min_R_data],
 #                                 np.arange(last_trigger_time+min_trigger_time_bin, 
 #                                           window_back+min_trigger_time_bin, 
 #                                           min_trigger_time_bin)))
-hist_for_plot = hist[int(window_front/min_trigger_time_bin): int(window_back/min_trigger_time_bin)+1]
-time_for_plot = np.arange(window_front, window_back+min_trigger_time_bin, min_trigger_time_bin)[:len(hist_for_plot)] # np.arange bug
+
+# 計算正確的索引範圍
+start_idx = max(0, int(np.floor(window_front/min_trigger_time_bin)))
+end_idx = min(len(hist), int(np.ceil(window_back/min_trigger_time_bin)) + 1)
+
+# 確保有有效數據
+if end_idx <= start_idx:
+    print(f"Error: Invalid range! start_idx={start_idx}, end_idx={end_idx}")
+    raise ValueError("Invalid time window range")
+
+hist_for_plot = hist[start_idx:end_idx]
+# 使用索引生成時間陣列
+time_for_plot = (start_idx + np.arange(len(hist_for_plot))) * min_trigger_time_bin
+
+# 除錯輸出
+print(f"len(time_for_plot): {len(time_for_plot)}, range: [{time_for_plot[0]:.3f}, {time_for_plot[-1]:.3f}]")
+
+# 除錯輸出
+print(f"window_front: {window_front}, window_back: {window_back}")
+print(f"min_trigger_time_bin: {min_trigger_time_bin}")
+print(f"start_idx: {start_idx}, end_idx: {end_idx}")
+print(f"len(hist_for_plot): {len(hist_for_plot)}, len(time_for_plot): {len(time_for_plot)}")
+#hist_for_plot = hist[int(window_front/min_trigger_time_bin): int(window_back/min_trigger_time_bin)+1]
+#time_for_plot = np.arange(window_front, window_back+min_trigger_time_bin, min_trigger_time_bin)[:len(hist_for_plot)] # np.arange bug
 
 # Fit bkg to define zero and total level
 # # See possible uncertainty of real data (only pre and post window to fit bkg)
 # bkg             = fit_gkb(time_pre_post, hist_pre_post, time_for_plot)
-bkg = fit_gkb(np.arange(0, real_total_duration, min_trigger_time_bin), hist, time_for_plot)
+print(f"Before fit_gkb:")
+print(f"  len(time_for_plot): {len(time_for_plot)}")
+print(f"  time_for_plot[:5]: {time_for_plot[:5] if len(time_for_plot) > 0 else 'EMPTY'}")
+print(f"  time_for_plot[-5:]: {time_for_plot[-5:] if len(time_for_plot) > 0 else 'EMPTY'}")
+print(f"  input_x range: [0, {real_total_duration}], step: {min_trigger_time_bin}")
+print(f"  len(hist): {len(hist)}")
+bkg = fit_gkb(np.arange(0, real_total_duration, min_trigger_time_bin), hist , time_for_plot)
 hist_src        = hist_for_plot - bkg
 hist_src_cumsum = np.cumsum(hist_src)
 zero_point      = np.mean(hist_src_cumsum[:int(trigger_backward_time/min_trigger_time_bin)])
@@ -285,7 +340,7 @@ plt.axvspan(real_grb_info['GRB Start'][0] - first_trigger_time,
 plt.xlabel('Time [s]')
 plt.ylabel('Accumulative Count [#]')
 fig.tight_layout()
-fig.savefig(f'./2.trigger/accumulative_{test_fluence}_minBin_{min_trigger_time_bin}s_minR_{sensor_list[min_R_data]}_{grb_theta}_{grb_phi}.png', dpi=300)
+fig.savefig(f'./2.trigger/accumulative_{test_fluence}_minBin_{min_trigger_time_bin}s_minR_{sensor_list[min_R_data]}_{grb_theta}_{grb_phi}_{spectrum_type}.png', dpi=300)
 
 #%%
 
@@ -296,8 +351,17 @@ for sensor_idx in range(8):
     hist, bin_edges = np.histogram(sensor_data[sensor_idx], 
                                    bins=np.arange(0, real_total_duration+min_trigger_time_bin, min_trigger_time_bin), 
                                    density=False)
-    hist_for_plot = hist[int(window_front/min_trigger_time_bin): int(window_back/min_trigger_time_bin)+1]
-    time_for_plot = np.arange(window_front, window_back+min_trigger_time_bin, min_trigger_time_bin)[:len(hist_for_plot)]
+    # 計算正確的索引範圍
+    start_idx = max(0, int(np.floor(window_front/min_trigger_time_bin)))
+    end_idx = min(len(hist), int(np.ceil(window_back/min_trigger_time_bin)) + 1)
+    
+    hist_for_plot = hist[start_idx:end_idx]
+    # 修正：使用索引來生成時間陣列，避免浮點數精度問題
+    time_for_plot = (start_idx + np.arange(len(hist_for_plot))) * min_trigger_time_bin
+    
+    print(f"Sensor {sensor_idx}: len(time_for_plot)={len(time_for_plot)}")  # 除錯
+    #hist_for_plot = hist[int(window_front/min_trigger_time_bin): int(window_back/min_trigger_time_bin)+1]
+    #time_for_plot = np.arange(window_front, window_back+min_trigger_time_bin, min_trigger_time_bin)[:len(hist_for_plot)]
     bkg = fit_gkb(np.arange(0, real_total_duration, min_trigger_time_bin), hist, time_for_plot)
     hist_src = hist_for_plot - bkg
     bkg_for_each_sensor.append(bkg)
@@ -315,7 +379,7 @@ for sensor_idx in range(8):
         ]))
 
 # Mimic to deal with attitude data
-satellite_attitude = pd.read_csv(f'./1.input/satellite_attitude_{test_fluence}_{grb_theta}_{grb_phi}.csv')
+satellite_attitude = pd.read_csv(f'./1.input/satellite_attitude_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}.csv')
 trigger_mid_time       = (T25 + T75)/2
 trigger_mid_time_idx = (np.abs(satellite_attitude['Time'] - trigger_mid_time)).argmin()
 Qw   = satellite_attitude['Qw'][trigger_mid_time_idx]
@@ -351,5 +415,5 @@ trigger_output = pd.DataFrame({
     'Qw': [Qw], 'Qx': [Qx], 'Qy': [Qy], 'Qz': [Qz], 
     'ECIx': [ECIx], 'ECIy': [ECIy], 'ECIz': [ECIz], 
     })
-trigger_output.to_csv(f'./2.trigger/trigger_output_{test_fluence}_{grb_theta}_{grb_phi}.csv', index=False)
+trigger_output.to_csv(f'./2.trigger/trigger_output_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}.csv', index=False)
 #====================
