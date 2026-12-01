@@ -463,8 +463,11 @@ def prepare_decode_inputs(paths, enabled, in_space_flag, decode_mode, report=pri
                     tail_size = len(infos[group[-1]].tail)
                     if tail_size:
                         kind = 'TMTC' if decode_mode == 1 else 'science'
-                        report(f'Continuous Files: {Path(output).name}: {tail_size} trailing {kind} bytes '
-                               'cannot form a complete packet; kept in original input, not decoded')
+                        action = ('complete records will be recovered where sync/time are valid; '
+                                  'native decoder will report remaining incomplete data'
+                                  if decode_mode == 2 else
+                                  'cannot form a complete packet; kept in original input, not decoded')
+                        report(f'Continuous Files: {Path(output).name}: {tail_size} trailing {kind} bytes; {action}')
                     continue
                 except (OSError, ValueError) as error:
                     report(f'Continuous Files: merge unavailable; decode individually ({error})')

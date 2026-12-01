@@ -18,6 +18,7 @@ int parse_science_data(int input_file_pointer, char *input_file_path) {
 
     unsigned char *scienc_1110_byte_buffer; // 1110 bytes = the length of a single packet real science data
     int science_1110_byte_buffer_counter = 0;
+    int at_input_end;
 
     // char *science_extract_output_path;
     // FILE *science_extract_output_file;
@@ -33,6 +34,8 @@ int parse_science_data(int input_file_pointer, char *input_file_path) {
 
     // record data from input_binary_file to input_binary_buffer and also how many bytes in input_binary_buffer
     input_binary_buffer_size = fread(input_binary_buffer, 1, max_input_binary_buffer_size, input_binary_file);
+    // Recovery is for an actual input end, never an internal read-limit boundary.
+    at_input_end = (fgetc(input_binary_file) == EOF);
 
     // update file pointer by input_file_pointer and input_binary_buffer_size
     output_file_pointer = input_file_pointer + (int)input_binary_buffer_size;
@@ -172,6 +175,16 @@ int parse_science_data(int input_file_pointer, char *input_file_path) {
             
             // reset science_1110_byte_buffer_counter
             science_1110_byte_buffer_counter = 0;
+        }
+    }
+
+    if (science_1110_byte_buffer_counter > 0) {
+        if (recover_partial_science && at_input_end) {
+            parse_science_packet_bytes(scienc_1110_byte_buffer, science_1110_byte_buffer_counter);
+        }
+        else {
+            printf("Partial science packet: %d bytes not decoded (live input or read-limit boundary).\n",
+                   science_1110_byte_buffer_counter);
         }
     }
 

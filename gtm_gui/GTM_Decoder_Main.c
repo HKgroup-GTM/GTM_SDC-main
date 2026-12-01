@@ -4,7 +4,8 @@
 
 
 
-int decoder(char *file_name, int input_in_space_flag, int input_decode_mode, int input_export_mode, int initail_file_pointer) {
+int decoder_with_options(char *file_name, int input_in_space_flag, int input_decode_mode,
+                         int input_export_mode, int initail_file_pointer, int recover_partial) {
     int new_file_pointer;
 
     check_endianness();
@@ -12,6 +13,7 @@ int decoder(char *file_name, int input_in_space_flag, int input_decode_mode, int
     in_space_flag = input_in_space_flag; // 1 = in space; 2 = on ground
     decode_mode   = input_decode_mode;   // 1 = tmtc data; 2 = science data
     export_mode   = input_export_mode;   // 1 = raw science decoded data; 2 = pipeline science decoded data; 3 = both
+    recover_partial_science = recover_partial;
     
     initailize_sync_data_flag(); // for continuously decode
     create_basic_buffer();
@@ -36,4 +38,11 @@ int decoder(char *file_name, int input_in_space_flag, int input_decode_mode, int
     destroy_basic_buffer(); // destroy input_binary_buffer independently due to science_icd_binary_buffer
 
     return new_file_pointer;
+}
+
+// Preserve the original entry point for callers decoding fixed input files.
+int decoder(char *file_name, int input_in_space_flag, int input_decode_mode,
+            int input_export_mode, int initail_file_pointer) {
+    return decoder_with_options(file_name, input_in_space_flag, input_decode_mode,
+                                input_export_mode, initail_file_pointer, 1);
 }
