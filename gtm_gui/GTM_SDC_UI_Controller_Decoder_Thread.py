@@ -10,6 +10,7 @@ Created on Mon Jun 27 14:58:23 2022
 
 import os
 import time
+import traceback
 import numpy as np
 import pandas as pd
 from itertools import product
@@ -62,8 +63,10 @@ class UiDecoderThread(QThread):
         try:
             self.decoder_start()
         except Exception as error:
-            print(f'Error: Decoder: {error}')
-            self.decoder_thread_error_signal.emit(str(error))
+            message = f'{type(error).__name__}: {error}'
+            print(f'Error: Decoder: {message}')
+            traceback.print_exc()
+            self.decoder_thread_error_signal.emit(message)
 
     ### decoder_start ###
 
@@ -85,7 +88,8 @@ class UiDecoderThread(QThread):
                 self.decoder_initailize_output_file(filename)
             pointer = c_decoder(job.input_path, self.parent.in_space_flag,
                                 self.parent.decode_mode, self.parent.export_mode,
-                                initail_file_pointer=initial_pointer)
+                                initail_file_pointer=initial_pointer,
+                                recover_partial=not bool(getattr(self, 'decoder_update_time_s', 0)))
             job.publish_outputs()
             return pointer
         except (OSError, RuntimeError, ValueError) as error:
@@ -380,17 +384,17 @@ class UiDecoderThread(QThread):
         
         orifinal_df['Counts']=np.ones(len(orifinal_df))
         orifinal_df['convert to sec'] = orifinal_df['Day of Year']*86400+orifinal_df['Hour']*3600+orifinal_df['Minute']*60+orifinal_df['Second'] 
-        self.decoder_plot_sync_grouped_df = orifinal_df.groupby(['GTM ID'])
+        self.decoder_plot_sync_grouped_df = orifinal_df.groupby('GTM ID')
            
-        self.master_sync_data = self.decoder_plot_sync_grouped_df.get_group((0,))
-        self.slave_sync_data = self.decoder_plot_sync_grouped_df.get_group((1,))
-        # self.master_x_label = self.decoder_plot_sync_grouped_df.get_group((0,)).index
-        # self.slave_x_label = self.decoder_plot_sync_grouped_df.get_group((1,)).index
-        self.master_x_label = self.decoder_plot_sync_grouped_df.get_group((0,))['Day of Year'] + self.decoder_plot_sync_grouped_df.get_group((0,))['Hour']/24 + self.decoder_plot_sync_grouped_df.get_group((0,))['Minute']/1440 + self.decoder_plot_sync_grouped_df.get_group((0,))['Second']/86400
-        self.slave_x_label = self.decoder_plot_sync_grouped_df.get_group((1,))['Day of Year'] + self.decoder_plot_sync_grouped_df.get_group((1,))['Hour']/24 + self.decoder_plot_sync_grouped_df.get_group((1,))['Minute']/1440 + self.decoder_plot_sync_grouped_df.get_group((1,))['Second']/86400
+        # A segment can contain only one module (or no science rows). Filtering
+        # preserves empty columns and avoids version-dependent single-key tuples.
+        self.master_sync_data = orifinal_df.loc[orifinal_df['GTM ID'] == 0]
+        self.slave_sync_data = orifinal_df.loc[orifinal_df['GTM ID'] == 1]
+        self.master_x_label = self.master_sync_data['convert to sec'] / 86400
+        self.slave_x_label = self.slave_sync_data['convert to sec'] / 86400
         self.light_curve_hist = orifinal_df.groupby(['GTM ID','PPS']).agg({'Counts':'count'})
-        self.light_curve_hist_master = self.light_curve_hist.loc[0]
-        self.light_curve_hist_slave = self.light_curve_hist.loc[1]
+        self.light_curve_hist_master = self.master_sync_data.groupby('PPS').agg({'Counts': 'count'})
+        self.light_curve_hist_slave = self.slave_sync_data.groupby('PPS').agg({'Counts': 'count'})
         self.light_curve_hist_master_index = self.light_curve_hist_master.index
         self.light_curve_hist_slave_index = self.light_curve_hist_slave.index
         
@@ -578,12 +582,12 @@ class UiDecoderThread(QThread):
             )
             
             # Group df for fixing time  
-            gtm_grouped_1_df = gtm_simplified_df.groupby(['GTM ID'])
+            gtm_grouped_1_df = gtm_simplified_df.groupby('GTM ID')
             gtm_fixed_temp_df = pd.DataFrame()
             for gtm_id_idx, gtm_id in enumerate(gtm_grouped_1_df.groups.keys()):
             
                 # Extract data from certain module
-                module_data = gtm_grouped_1_df.get_group((gtm_id,)).copy()
+                module_data = gtm_grouped_1_df.get_group(gtm_id).copy()
                 
                 # Calculate relative time only with fine time due to pps issue
                 module_data['Relative Time'] = self.fix_pps_issue(module_data)

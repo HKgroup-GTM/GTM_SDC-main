@@ -212,6 +212,7 @@ typedef struct Science {
 extern int in_space_flag;
 extern int decode_mode;
 extern int export_mode;
+extern int recover_partial_science;
 
 /// main_end ///
 
@@ -269,6 +270,7 @@ int is_science_gicd_marker(unsigned char *target);
 int is_science_icd_spacewire_rmap_head(unsigned char *target);
 int is_science_icd_head(unsigned char *target);
 int parse_science_packet(unsigned char *target);
+int parse_science_packet_bytes(unsigned char *target, size_t packet_size);
 void write_science_packet_beginning();
 int is_science_sync_header(unsigned char *target);
 int parse_science_event_data(unsigned char *target);

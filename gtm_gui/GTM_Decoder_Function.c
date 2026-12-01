@@ -14,6 +14,7 @@
 int in_space_flag;
 int decode_mode;
 int export_mode;
+int recover_partial_science = 1;
 
 /// main_end ///
 
@@ -76,6 +77,13 @@ int stop_find_sync_data_header_slave_flag;
 int have_complete_sync_data_master_flag; // 0 = have not; 1 = have
 int have_complete_sync_data_slave_flag;
 
+// Additional validity checks apply to recovery only; complete-packet output
+// keeps its existing format and behavior.
+static int valid_science_sync[2];
+static int valid_science_event_time[2];
+static int partial_science_packet;
+static size_t partial_adc_records, partial_skipped_units;
+
 /// parse_science_packet_end ///
 
 //* local_variable_end *//
@@ -130,6 +138,9 @@ void initailize_sync_data_flag() { // for continuously decode
     stop_find_sync_data_header_slave_flag = 0;
     have_complete_sync_data_master_flag = 0;
     have_complete_sync_data_slave_flag = 0;
+    memset(valid_science_sync, 0, sizeof(valid_science_sync));
+    memset(valid_science_event_time, 0, sizeof(valid_science_event_time));
+    partial_science_packet = 0;
 }
 
 void create_basic_buffer() {
@@ -765,6 +776,10 @@ int is_science_icd_head(unsigned char *target) {
 }
 
 int parse_science_packet(unsigned char *target) {
+    return parse_science_packet_bytes(target, SCIENCE_HEADER_SIZE + SCIENCE_DATA_SIZE);
+}
+
+int parse_science_packet_bytes(unsigned char *target, size_t packet_size) {
     // 45 bytes sync data in 1104 bytes science data may be truncated since master/slave switch
     // need science_sync_master_buffer and science_sync_slave_buffer to temporarily keep sync info
     
@@ -772,6 +787,22 @@ int parse_science_packet(unsigned char *target) {
     int find_weird_counter = 0;
 
     unsigned char *science_data_pointer;
+
+    if (packet_size < SCIENCE_HEADER_SIZE) {
+        printf("Partial science packet: %zu bytes not decoded (incomplete 6-byte header).\n", packet_size);
+        return 0;
+    }
+    if (packet_size > SCIENCE_HEADER_SIZE + SCIENCE_DATA_SIZE) {
+        log_error("Science packet exceeds the supported packet size!");
+    }
+    partial_science_packet = packet_size < SCIENCE_HEADER_SIZE + SCIENCE_DATA_SIZE;
+    partial_adc_records = partial_skipped_units = 0;
+    if (partial_science_packet && (!is_science_icd_head(target) ||
+                                  target[4] != 0x04 || target[5] != 0x4f)) {
+        printf("Partial science packet: %zu bytes not decoded (invalid header or declared length).\n", packet_size);
+        partial_science_packet = 0;
+        return 0;
+    }
 
     // record previous crc8 and sequence count at beginning
     memcpy(&(science_buffer->previous_crc8), target+2, 1);
@@ -783,7 +814,7 @@ int parse_science_packet(unsigned char *target) {
     science_data_pointer = target+SCIENCE_HEADER_SIZE;
 
     // move buffer pointer 3 bytes each time
-    for (size_t i = 0; i < SCIENCE_DATA_SIZE/3; i++) {
+    for (size_t i = 0; i < (packet_size - SCIENCE_HEADER_SIZE)/3; i++) {
 
         // separate master and slave cases
         if (science_buffer->gtm_id == 0) { // master case
@@ -808,6 +839,9 @@ int parse_science_packet(unsigned char *target) {
                     find_weird_counter_temp = parse_science_event_data(science_data_pointer+(i*3));
                     find_weird_counter+=find_weird_counter_temp;
                 }
+                else if (partial_science_packet && !stop_find_sync_data_header_master_flag) {
+                    partial_skipped_units++;
+                }
             }
             else { // stop looking for sync data header
 
@@ -820,6 +854,7 @@ int parse_science_packet(unsigned char *target) {
 
                     // check sync data tail
                     if (!is_science_sync_tail(science_sync_master_buffer+42)) { // is not sync tail
+                        valid_science_sync[0] = valid_science_event_time[0] = 0;
                         // log_error("Please check sync header defined in ICD!");
 
                         // recover 45 bytes in science_sync_master_buffer
@@ -871,6 +906,9 @@ int parse_science_packet(unsigned char *target) {
                     find_weird_counter_temp = parse_science_event_data(science_data_pointer+(i*3));
                     find_weird_counter+=find_weird_counter_temp;
                 }
+                else if (partial_science_packet && !stop_find_sync_data_header_slave_flag) {
+                    partial_skipped_units++;
+                }
             }
             else { // stop looking for sync data header
 
@@ -883,6 +921,7 @@ int parse_science_packet(unsigned char *target) {
 
                     // check sync data tail
                     if (!is_science_sync_tail(science_sync_slave_buffer+42)) { // is not sync tail
+                        valid_science_sync[1] = valid_science_event_time[1] = 0;
                         // log_error("Please check sync header defined in ICD!");
 
                         // recover 45 bytes in science_sync_slave_buffer
@@ -914,6 +953,16 @@ int parse_science_packet(unsigned char *target) {
         }
     }
 
+    if (partial_science_packet) {
+        printf("Partial science packet: %zu bytes; %zu ADC records recovered; "
+               "%zu complete 3-byte units skipped (missing sync/time or module mismatch); "
+               "%zu trailing data bytes not decoded; incomplete sync buffered: master %d bytes, slave %d bytes.\n",
+               packet_size, partial_adc_records, partial_skipped_units,
+               (packet_size - SCIENCE_HEADER_SIZE) % 3,
+               science_sync_master_buffer_counter, science_sync_slave_buffer_counter);
+        partial_science_packet = 0;
+    }
+
     // if have any find_weird_counter, report a flag
     if (find_weird_counter != 0) {
         return 1;
@@ -941,6 +990,11 @@ int is_science_sync_header(unsigned char *target) {
 
 int parse_science_event_data(unsigned char *target) {
 
+    if (partial_science_packet && !valid_science_sync[science_buffer->gtm_id]) {
+        partial_skipped_units++;
+        return 0;
+    }
+
     // check event time or event adc
     if ((*target & 0xC0) == 0x80) { // event time case
         parse_science_event_time(target);
@@ -948,7 +1002,14 @@ int parse_science_event_data(unsigned char *target) {
         return 0;
     }
     else if ((*target & 0xC0) == 0x40) { // event adc case
+        if (partial_science_packet &&
+            (!valid_science_event_time[science_buffer->gtm_id] ||
+             ((*target & 0x20) >> 5) != science_buffer->gtm_id)) {
+            partial_skipped_units++;
+            return 0;
+        }
         parse_science_event_adc(target);
+        if (partial_science_packet) partial_adc_records++;
 
         return 0;
     } 
@@ -962,6 +1023,7 @@ int parse_science_event_data(unsigned char *target) {
 }
 
 void parse_science_event_time(unsigned char *target) {
+    valid_science_event_time[science_buffer->gtm_id] = valid_science_sync[science_buffer->gtm_id];
     unsigned char buffer_id_buffer[1];
     unsigned char fine_time_counter_buffer[3];
 
@@ -1121,6 +1183,8 @@ int is_science_sync_tail(unsigned char *target) {
 }
 
 void parse_science_sync_data(unsigned char *target) {
+    valid_science_sync[science_buffer->gtm_id] = ((target[1] >> 7) == science_buffer->gtm_id);
+    valid_science_event_time[science_buffer->gtm_id] = 0;
     // due to automatic padding in structure alignment
     // it's not good to use relative position to find address
     

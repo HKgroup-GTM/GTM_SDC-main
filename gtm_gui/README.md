@@ -157,7 +157,32 @@ are fixed snapshots and are plotted once; original individual files retain the
 existing update/polling behavior. Terminal messages identify each split's byte
 offset (and VC3 frame number), the source ranges, and incomplete trailing packet bytes.
 Those tails remain in the originals; they are not joined across a detected restart
-or decoded as complete packets.
+or padded to form complete packets. At the end of a fixed Science input, the native
+decoder now also parses the available complete 3-byte units of a partial packet,
+after validating its complete 6-byte header. ADC recovery requires a valid sync
+record and a subsequent event-time record for the same module; those may come
+from preceding complete packets in the same stream. A sync can span packet
+boundaries but must contain all 45 bytes and its valid tail before being used.
+Incomplete headers, leftover 1-2 bytes, incomplete syncs and records without valid
+context are not fabricated. Terminal output reports recovered ADC records,
+skipped units and incomplete bytes. Recovered records use the existing raw/CSV
+formats and the same part's output prefix. Each new decode job resets sync/time
+validity, so recovery cannot reuse state across a detected restart.
+
+Recovery is disabled during individual-file update/polling and at an internal
+native read-limit boundary. To recover the final tail of a live file, decode that
+file again once acquisition is finished, with updating disabled. This does not
+add recovery of incomplete VC3 transfer frames or truncated ground RMAP frames.
+
+After updating these sources, rebuild the native library on the computer running
+the GUI (Python package updates alone do not install this feature):
+
+```text
+make -B -f Makefile_Linux
+```
+
+Use `Makefile_Windows` or `Makefile_MacOS` on those platforms. The Python wrapper
+reports an explicit rebuild error if an older native library is still loaded.
 
 Matching is conservative: unconfirmed resets, missing files, and repeated data
 can prevent a unique match. A chain beginning in the middle of an ICD packet

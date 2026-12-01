@@ -403,6 +403,8 @@ class ContinuousFilesTests(unittest.TestCase):
             worker.decoder_start()
         self.assertEqual(intervals, [0, 1])
         self.assertEqual(decode.call_count, 3)
+        self.assertEqual([call.kwargs['recover_partial'] for call in decode.call_args_list],
+                         [True, False, False])
         sleep.assert_called_once_with(1)
 
     @unittest.skipUnless(sys.platform == 'win32', 'requires the bundled Windows native decoder')
