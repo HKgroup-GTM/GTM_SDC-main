@@ -1,0 +1,7 @@
+case,max_rel_diff(%),max_diff_column,min_rel_diff(%),min_diff_column,max_count_diff,max_count_diff_column,min_count_diff,min_count_diff_column,n_compared,n_skipped,n_count_compared
+4e-05_135_120_alpha-0p5_Ep100,117.898,PN SRC Count (350-500keV),-47.3444,NP SRC Count (350-500keV),57.81,PB SRC Count (50-100keV),0.0159396,NT BKG Count (250-350keV),96,0,96
+9e-06_135_120_alpha-0p5_Ep100,28.5328,PP SRC Count (350-500keV),-100,PT SRC Count (350-500keV),4.24474,PP BKG Count (50-100keV),0,NP SRC Count (200-250keV),91,5,96
+4e-06_135_120_alpha-0p5_Ep100,279.001,NT SRC Count (200-250keV),-100,NN SRC Count (350-500keV),13.0429,NB SRC Count (50-100keV),0,NN SRC Count (200-250keV),86,10,96
+4e-05_135_120_alpha-1p5_Ep500,20.638,NN SRC Count (350-500keV),-5.08318,NP SRC Count (350-500keV),40.3685,PP SRC Count (50-100keV),0.0504237,PP BKG Count (250-350keV),96,0,96
+4e-05_135_300_alpha-0p5_Ep100,33.6359,PP SRC Count (250-350keV),-47.4809,NP SRC Count (350-500keV),50.9633,NN SRC Count (50-100keV),0,PT SRC Count (350-500keV),95,1,96
+4e-06_135_300_alpha-0p5_Ep100,35.3874,NT SRC Count (250-350keV),-100,NP SRC Count (350-500keV),1.02802,PT BKG Count (200-250keV),0,NN SRC Count (50-100keV),87,9,96

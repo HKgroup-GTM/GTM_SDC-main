@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Version: 2026/3/4
+# Version: 2026/10/5
+# Note: Updated the denominator in the chi-squared calculation. Parts that effected by thenew trigger algorithm has not beenupdated yet.
 
 ### package ###
 import numpy as np
@@ -21,7 +22,19 @@ from astropy.time import Time
 from astropy.coordinates import get_sun, SkyCoord
 
 import localization_functions as lf
+
 #====================
+# Energy bins setting
+#energy_bins = np.linspace(50, 500, 10)
+energy_bins = np.array([50, 100, 150, 200, 250, 350, 500])
+n_energy_bins = len(energy_bins) - 1  # = 6
+
+# Detector features
+n_unit = 4  # M1-M4 or S1-S4
+n_features = n_unit * n_energy_bins
+
+detectors = ['NN', 'NP', 'NT', 'NB', 'PN', 'PP', 'PT', 'PB']
+
 
 ### ground truth variable ###
 
@@ -30,7 +43,7 @@ is_self_defined_simulated_GRB = True    # False: from effective area table
 
 # Select the test spectrum type
 #test_table_number = 1 # medium energy
-# test_table_number = 2 # hard energy
+#test_table_number = 2 # hard energy
 test_table_number = 3 # soft energy
 
 if test_table_number ==1:
@@ -47,13 +60,19 @@ if is_self_defined_simulated_GRB:
 
 # GRB properties
 test_fluence = 4e-5 # erg/cm^2
-#test_fluence = 4e-6 # erg/cm^2
-#test_fluence = 9e-6 # erg/cm^2
+
 grb_theta = 135 # deg, in mass-model coordinate
 grb_phi   = 120 # deg, in mass-model coordinate
 
+# GT attributes
+GT_alpha = '-0p5'
+GT_E_peak = 100
+
+# Suffix of trigger output
+suffix_for_output = '6bins_for_thesis_appendix_v2'
+
 # Naming the all-sky map
-suffix_for_AllSkyMap = 'alpha-1p3_Ep150_0311'
+suffix_for_AllSkyMap = '6bins_for_thesis_appendix_B-2_1005'
 
 # The Path of the Effective Area Table
 ## Testing -> Using the original tables for now
@@ -65,11 +84,11 @@ suffix_for_AllSkyMap = 'alpha-1p3_Ep150_0311'
 #effectiveArea_table_slave_soft    = np.array(pd.read_csv('./0.table/linear_big_typical3_response.csv'))
 
 effectiveArea_table_master_medium = np.array(pd.read_csv('./0.table/Big_table_GTM_ver4_Soft_master.csv'))
-effectiveArea_table_master_hard   = np.array(pd.read_csv('./0.table/Big_table_GTM_ver4_Soft_master.csv'))
-effectiveArea_table_master_soft   = np.array(pd.read_csv('./0.table/Big_table_GTM_ver4_Soft_master.csv'))
+effectiveArea_table_master_hard   = np.array(pd.read_csv('./0.table/Big_table_GTM_ver4_Hard_master.csv'))
+effectiveArea_table_master_soft   = np.array(pd.read_csv('./0.table/Big_table_GTM_ver4_Medium_master.csv'))
 effectiveArea_table_slave_medium  = np.array(pd.read_csv('./0.table/Big_table_GTM_ver4_Soft_slave.csv'))
-effectiveArea_table_slave_hard    = np.array(pd.read_csv('./0.table/Big_table_GTM_ver4_Soft_slave.csv'))
-effectiveArea_table_slave_soft    = np.array(pd.read_csv('./0.table/Big_table_GTM_ver4_Soft_slave.csv'))
+effectiveArea_table_slave_hard    = np.array(pd.read_csv('./0.table/Big_table_GTM_ver4_Hard_slave.csv'))
+effectiveArea_table_slave_soft    = np.array(pd.read_csv('./0.table/Big_table_GTM_ver4_Medium_slave.csv'))
 
 # HSL from 270deg, 100% & 50% to 270deg, 100% & 100%
 cmap = np.zeros([256, 4])
@@ -83,11 +102,12 @@ cmap = ListedColormap(cmap)
 ### main ###
 
 # Load trigger output to extract bkg and src counts
-trigger_data = pd.read_csv(f'./2.trigger/trigger_output_{test_fluence}_{grb_theta}_{grb_phi}_{test_spectrum_type}.csv')
+trigger_data = pd.read_csv(f'./2.trigger/trigger_output_{test_fluence}_{grb_theta}_{grb_phi}_{test_spectrum_type}_alpha{GT_alpha}_Ep{GT_E_peak}_{suffix_for_output}.csv')
+#trigger_data = pd.read_csv('./2.trigger/trigger_output_4e-05_135_120_self-defined_6bins.csv')
 
 # Determine which unit's data to use
-src_count_sum_master = np.sum(np.array(trigger_data)[0, 8: 8+4])
-src_count_sum_slave = np.sum(np.array(trigger_data)[0, 4: 4+4])
+src_count_sum_master = np.sum(np.array(trigger_data)[0, 4+n_energy_bins*4: 4+(n_energy_bins*4)*2])
+src_count_sum_slave = np.sum(np.array(trigger_data)[0, 4: 4+n_energy_bins*4])
 
 delta_unit_counts = abs(src_count_sum_master - src_count_sum_slave)
 unit_counts_sigma = np.sqrt(src_count_sum_master + src_count_sum_slave)
@@ -109,7 +129,22 @@ else:
         units_to_run = ["slave"]
         print("Difference > 1σ → Run only slave unit localization")
 
+# Sum the counts in energy bins
+energy_bins_summed_SRC_count_data = pd.DataFrame({
+    det: [trigger_data.iloc[:, 4 + i*n_energy_bins : 4 + i*n_energy_bins + n_energy_bins].sum().sum()]
+    for i, det in enumerate(detectors)
+})
+energy_bins_summed_BKG_count_data = pd.DataFrame({
+    det: [trigger_data.iloc[:, 4 + 8*n_energy_bins + i*n_energy_bins : 4 + 8*n_energy_bins + i*n_energy_bins + n_energy_bins].sum().sum()]
+    for i, det in enumerate(detectors)
+})
+energy_bins_summed_count_data = pd.concat(
+    [energy_bins_summed_SRC_count_data, energy_bins_summed_BKG_count_data],
+    ignore_index=True
+)   # Row 0: SRC count, Row 1: BKG count
+print(f"Check energy_bins_summed_count_data:\n{energy_bins_summed_count_data}")
 
+# Assign unit info
 for unit in units_to_run:
 
     if unit == "master":
@@ -119,8 +154,8 @@ for unit in units_to_run:
         effective_area_table_value1 = table1[:, 7: 7+4]
         effective_area_table_value2 = table2[:, 7: 7+4]
         effective_area_table_value3 = table3[:, 7: 7+4]
-        bkg_count = np.array(np.array(trigger_data)[0, 16: 16+4])
-        src_count = np.array(np.array(trigger_data)[0, 8: 8+4])
+        bkg_count = np.array(np.array(energy_bins_summed_count_data)[1, n_unit: n_unit*2])
+        src_count = np.array(np.array(energy_bins_summed_count_data)[0, n_unit: n_unit*2])
 
     elif unit == "slave":
         table1 = effectiveArea_table_slave_medium
@@ -129,8 +164,8 @@ for unit in units_to_run:
         effective_area_table_value1 = table1[:, 3: 3+4]
         effective_area_table_value2 = table2[:, 3: 3+4]
         effective_area_table_value3 = table3[:, 3: 3+4]
-        bkg_count = np.array(np.array(trigger_data)[0, 12: 12+4])
-        src_count = np.array(np.array(trigger_data)[0, 4: 4+4])
+        bkg_count = np.array(np.array(energy_bins_summed_count_data)[1, 0: n_unit])
+        src_count = np.array(np.array(energy_bins_summed_count_data)[0, 0: n_unit])
 
     print("====================")
     print("Using", unit, "unit for localization.")
@@ -138,29 +173,45 @@ for unit in units_to_run:
     total_count = bkg_count + src_count
 
     # Mesh data to fit
-    src_count_mesh, _ = np.meshgrid(src_count, np.arange(0, len(table1)))
-    total_count_mesh, _ = np.meshgrid(total_count, np.arange(0, len(table1)))
+    #src_count_mesh, _ = np.meshgrid(src_count, np.arange(0, len(table1)))
+    #total_count_mesh, _ = np.meshgrid(total_count, np.arange(0, len(table1)))
 
-    # Calculate Chi-squared, (S - N*T)^2 / O
-    n1 = np.sum(src_count_mesh * effective_area_table_value1 / total_count_mesh, 1) / \
-         np.sum(effective_area_table_value1**2 / total_count_mesh, 1)
-    chi_square1 = np.sum(src_count_mesh**2 / total_count_mesh, 1) \
-                  - 2 * n1 * np.sum(src_count_mesh * effective_area_table_value1 / total_count_mesh, 1) \
-                  + n1**2 * np.sum(effective_area_table_value1**2 / total_count_mesh, 1)
-    n2 = np.sum(src_count_mesh * effective_area_table_value2 / total_count_mesh, 1) / \
-         np.sum(effective_area_table_value2**2 / total_count_mesh, 1)
-    chi_square2 = np.sum(src_count_mesh**2 / total_count_mesh, 1) \
-                  - 2 * n2 * np.sum(src_count_mesh * effective_area_table_value2 / total_count_mesh, 1) \
-                  + n2**2 * np.sum(effective_area_table_value2**2 / total_count_mesh, 1)
-    n3 = np.sum(src_count_mesh * effective_area_table_value3 / total_count_mesh, 1) / \
-         np.sum(effective_area_table_value3**2 / total_count_mesh, 1)
-    chi_square3 = np.sum(src_count_mesh**2 / total_count_mesh, 1) \
-                  - 2 * n3 * np.sum(src_count_mesh * effective_area_table_value3 / total_count_mesh, 1) \
-                  + n3**2 * np.sum(effective_area_table_value3**2 / total_count_mesh, 1)
+    ## Calculate Chi-squared, (S - N*T)^2 / (O+B)
+    #n1 = np.sum(src_count_mesh * effective_area_table_value1 / total_count_mesh, 1) / \
+    #     np.sum(effective_area_table_value1**2 / total_count_mesh, 1)
+    #chi_square1 = np.sum(src_count_mesh**2 / total_count_mesh, 1) \
+    #              - 2 * n1 * np.sum(src_count_mesh * effective_area_table_value1 / total_count_mesh, 1) \
+    #              + n1**2 * np.sum(effective_area_table_value1**2 / total_count_mesh, 1)
+    #n2 = np.sum(src_count_mesh * effective_area_table_value2 / total_count_mesh, 1) / \
+    #     np.sum(effective_area_table_value2**2 / total_count_mesh, 1)
+    #chi_square2 = np.sum(src_count_mesh**2 / total_count_mesh, 1) \
+    #              - 2 * n2 * np.sum(src_count_mesh * effective_area_table_value2 / total_count_mesh, 1) \
+    #              + n2**2 * np.sum(effective_area_table_value2**2 / total_count_mesh, 1)
+    #n3 = np.sum(src_count_mesh * effective_area_table_value3 / total_count_mesh, 1) / \
+    #     np.sum(effective_area_table_value3**2 / total_count_mesh, 1)
+    #chi_square3 = np.sum(src_count_mesh**2 / total_count_mesh, 1) \
+    #              - 2 * n3 * np.sum(src_count_mesh * effective_area_table_value3 / total_count_mesh, 1) \
+    #              + n3**2 * np.sum(effective_area_table_value3**2 / total_count_mesh, 1)
+    def calc_chi2(src_count, total_count, effective_area_table_value):
+        src_count_mesh, _ = np.meshgrid(src_count, np.arange(len(effective_area_table_value)))
+        total_count_mesh, _ = np.meshgrid(total_count, np.arange(len(effective_area_table_value)))
+    
+        n = np.sum(src_count_mesh * effective_area_table_value / (total_count_mesh + (total_count_mesh - src_count_mesh)), 1) / \
+            np.sum(effective_area_table_value**2 / (total_count_mesh + (total_count_mesh - src_count_mesh)), 1)
+    
+        chi_square = np.sum(src_count_mesh**2 / (total_count_mesh + (total_count_mesh - src_count_mesh)), 1) \
+                    - 2 * n * np.sum(src_count_mesh * effective_area_table_value / (total_count_mesh + (total_count_mesh - src_count_mesh)), 1) \
+                    + n**2 * np.sum(effective_area_table_value**2 / (total_count_mesh + (total_count_mesh - src_count_mesh)), 1)
+    
+        return n, chi_square
+
+    n1, chi_square1 = calc_chi2(src_count, total_count, effective_area_table_value1)
+    n2, chi_square2 = calc_chi2(src_count, total_count, effective_area_table_value2)
+    n3, chi_square3 = calc_chi2(src_count, total_count, effective_area_table_value3)
 
     # Find the best fit
-    #which_table = np.argmin(np.array([np.min(chi_square1), np.min(chi_square2), np.min(chi_square3)]))
-    which_table = 2 # For testing
+    which_table = np.argmin(np.array([np.min(chi_square1), np.min(chi_square2), np.min(chi_square3)]))
+    #which_table = 2 # For testing
     if which_table == 0:      # Medium
         table         = table1
         spectrum_type = 'Medium'
@@ -185,7 +236,7 @@ for unit in units_to_run:
     location_theta, location_phi  = lf.cartesian2spherical(location_xyz[0], location_xyz[1], location_xyz[2])
 
     # Load real GRB info. to compare best fit
-    real_grb_info = pd.read_csv(f'./1.input/real_grb_info_{test_fluence}_{grb_theta}_{grb_phi}_{test_spectrum_type}.csv')
+    real_grb_info = pd.read_csv(f'./1.input/real_grb_info_{test_fluence}_{grb_theta}_{grb_phi}_{test_spectrum_type}_alpha{GT_alpha}_Ep{GT_E_peak}.csv')
     real_grb_table = real_grb_info['Table Number'][0]
     if real_grb_table == 1:
         real_spectrum_type = 'Medium'
@@ -201,12 +252,12 @@ for unit in units_to_run:
 
     print('real_table:', real_grb_table)
     print('real_spectrum_type:', real_spectrum_type)
-    print('real_theta:', real_grb_theta)
-    print('real_phi:', real_grb_phi)
+    print('real_theta (TASA):', real_grb_theta)
+    print('real_phi (TASA):', real_grb_phi)
     print('fit_table:', which_table+1)
     print('fit_spectrum_type:', spectrum_type)
-    print('fit_theta:', location_theta)
-    print('fit_phi:', location_phi)
+    print('fit_theta (TASA):', location_theta)
+    print('fit_phi (TASA):', location_phi)
     print('====================')
 
     # Deal with the rotation by quaternion for GRB and the table then transform to Ra & Dec
@@ -249,7 +300,7 @@ for unit in units_to_run:
         'real_table'        : real_grb_table
     }
     df_fitted_GRB_info = pd.DataFrame(fitted_GRB_info, index=[0])
-    df_fitted_GRB_info.to_csv(f'./3.location_table/fitted_GRB_info_{test_fluence}_{grb_theta}_{grb_phi}_{test_spectrum_type}_{unit}.csv', index=False)
+    df_fitted_GRB_info.to_csv(f'./3.location_table/fitted_GRB_info_{test_fluence}_{grb_theta}_{grb_phi}_{test_spectrum_type}_alpha{GT_alpha}_Ep{GT_E_peak}_{unit}_{suffix_for_AllSkyMap}.csv', index=False)
 
     # Select time arbitrary
     time_obj = datetime.strptime('2024_02_07_00_00_00.000000', '%Y_%m_%d_%H_%M_%S.%f')
@@ -446,7 +497,7 @@ for unit in units_to_run:
     """
 
     # Save the direction data points inside the 3-sigma contour and the spectrum type of the best fit
-    lf.save_points_inside_outer_contour(contour_3sigma, table_ra, table_dec, chi_square, output_filename=f'./3.location_table/equatorial_direction_points_inside_3sigma_{test_fluence}_{grb_theta}_{grb_phi}_{test_spectrum_type}_{unit}.csv')
+    lf.save_points_inside_outer_contour(contour_3sigma, table_ra, table_dec, chi_square, output_filename=f'./3.location_table/equatorial_direction_points_inside_3sigma_{test_fluence}_{grb_theta}_{grb_phi}_{test_spectrum_type}_alpha{GT_alpha}_Ep{GT_E_peak}_{unit}_{suffix_for_AllSkyMap}.csv')
 
     # Plot the ground truth and the best fit 
     ax1.scatter(real_grb_ra * (np.pi/180) - np.pi, real_grb_dec * (np.pi/180), 
@@ -471,10 +522,14 @@ for unit in units_to_run:
     legend_order_list = [6, 5, 0, 1, 2, 3, 4]
     fig1.legend([handles[i] for i in legend_order_list], [labels[i] for i in legend_order_list], loc='lower right'
                 , bbox_to_anchor=(0.85, 0.03), fontsize=8, borderpad=0.5, labelspacing=0.4, handlelength=1.5)
-    plt.title('All Sky Map', fontsize=25, weight='bold', loc='center', pad=20)
+    plt.title('All-Sky Map', fontsize=25, weight='bold', loc='center', pad=20)
 
     #fig1.savefig(f'./3.location/sky_map_{test_fluence}_{grb_theta}_{grb_phi}_{test_spectrum_type}.png', bbox_inches='tight', dpi=300)
-    fig1.savefig(f'./Test_for_RL/sky_map_{test_fluence}_{grb_theta}_{grb_phi}_{test_spectrum_type}_{unit}_{suffix_for_AllSkyMap}.png', bbox_inches='tight', dpi=300)    # Testing
+    #fig1.savefig(f'./Test_for_RL/sky_map_{test_fluence}_{grb_theta}_{grb_phi}_{test_spectrum_type}_alpha{GT_alpha}_Ep{GT_E_peak}_{unit}_{suffix_for_AllSkyMap}.png', bbox_inches='tight', dpi=400)    # Testing
+    fig1.savefig(f'./Test_for_RL/sky_map_{test_fluence}_{grb_theta}_{grb_phi}_{test_spectrum_type}_alpha{GT_alpha}_Ep{GT_E_peak}_{unit}_{suffix_for_AllSkyMap}.png', bbox_inches='tight', dpi=400)    # Testing
+    fig1.savefig(f'./All_sky_map_for_use/sky_map_{test_fluence}_{grb_theta}_{grb_phi}_{test_spectrum_type}_alpha{GT_alpha}_Ep{GT_E_peak}_{unit}_{suffix_for_AllSkyMap}.pdf', bbox_inches='tight')
+    #plt.show()
+    #plt.show()
     #plt.show()
     #plt.close(fig1)
     #====================

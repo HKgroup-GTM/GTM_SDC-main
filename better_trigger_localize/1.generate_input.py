@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Version: 2026/3/3
+# Version: 2026/9/22
 
 ### package ###
+import os
 import numpy as np
 import pandas as pd
 import localization_functions as lf
@@ -21,8 +22,8 @@ is_self_defined_simulated_GRB = True    # False: from effective area table
 #===== From self-defined parameters and corresponding simulation results =====#
 src_duration = 10  # s
 
-BKG_lightcurve = './1.input/RL_GTM_ver4_gen_new_input_BKG_1000s_lightcurve.csv'
-SRC_lightcurve = './1.input/RL_GTM_ver4_gen_new_input_SRC_10s_4e-06_135_120_lightcurve.csv'
+BKG_lightcurve = './1.input/RL_GTM_ver4_gen_new_input_BKG_1000s_with_energy_lightcurve.csv'
+SRC_lightcurve = './1.input/RL_GTM_ver4_gen_new_input_SRC_10s_4e-05_135_120_alpha-0p5_Ep100_with_energy_lightcurve.csv'
 
 #====== From Effective Area Table ======#
 # Select a spectrum type
@@ -42,12 +43,11 @@ grb_random_direction = False
 
 # Light curve properties
 bkg_count_rate = 42.6 # #/s from 2021.06.09_CountRate_v3.pdf
+lc_bin_size = 0.01 # s
 
 #====================
 # GRB properties
-#test_fluence = 4e-6 # erg/cm^2
-test_fluence = 4e-6 # erg/cm^2
-#test_fluence = 9e-6
+test_fluence = 4e-5 # erg/cm^2
 
 grb_type = 'LGRB'
 # grb_type = 'SGRB'
@@ -56,6 +56,10 @@ grb_theta = 135 # deg, in mass-model coordinate
 grb_phi   = 120 # deg, in mass-model coordinate
 
 total_duration = 1000 # s
+
+# GT attributes
+GT_alpha = '-0p5'
+GT_E_peak = 100
 #====================
 
 ### function ###
@@ -100,26 +104,26 @@ def merge_lightcurves(bkg_csv, src_csv, grb_start):
     Returns:
     - merged_df: pandas DataFrame with columns ["Time", "Detector"], sorted by Time
     """
-    # 讀入 CSV
+    # Load CSV
     bkg_df = pd.read_csv(bkg_csv)
     src_df = pd.read_csv(src_csv)
 
-    # 平移 source 的時間
+    # Shift source time by grb_start
     src_df_shifted = src_df.copy()
     src_df_shifted['Time'] = src_df_shifted['Time'] + grb_start
 
-    # 合併兩個 DataFrame
+    # Merge background and shifted source data
     merged_df = pd.concat([bkg_df, src_df_shifted], ignore_index=True)
 
-    # 按時間排序
+    # Sort by time
     merged_df.sort_values(by='Time', inplace=True)
     merged_df.reset_index(drop=True, inplace=True)
 
     return merged_df
 
-def plot_lightcurve_to_pdf(merged_df, output_pdf):
+def plot_lightcurve_to_png(merged_df, output_figure):
     """
-    Generate a 1-second binned light curve from self-defined data and save it as a PDF.
+    Generate a 0.001-second binned light curve from self-defined data and save it as a figure.
 
     Parameters
     ----------
@@ -127,18 +131,22 @@ def plot_lightcurve_to_pdf(merged_df, output_pdf):
         DataFrame containing event data with at least a "Time" column.
         Each row represents one detected photon (i.e., one count).
 
-    output_pdf : str
-        Output filename for the PDF figure (e.g., "lightcurve.pdf").
+    output_figure : str
+        Output filename for the figure (e.g., "lightcurve.png").
     """
+    # Font
+    plt.rcParams["font.family"] = "Times New Roman"
 
     # Ensure that the required Time column exists
     if "Time" not in merged_df.columns:
         raise ValueError("merged_df must contain a 'Time' column")
 
-    # Define 1-second time bins covering the full time range
+    # Define 0.001-second time bins covering the full time range
+    bin_width = 0.01
     t_min = np.floor(merged_df["Time"].min())
     t_max = np.ceil(merged_df["Time"].max())
-    bins = np.arange(t_min, t_max + 1, 1.0)
+    n_bins = int(round((t_max - t_min) / bin_width))
+    bins = t_min + np.arange(n_bins + 1) * bin_width
 
     # Histogram the photon arrival times
     # Since each row corresponds to one photon event,
@@ -146,18 +154,22 @@ def plot_lightcurve_to_pdf(merged_df, output_pdf):
     counts, edges = np.histogram(merged_df["Time"], bins=bins)
 
     # Compute bin centers for plotting
-    bin_centers = edges[:-1] + 0.5
+    bin_centers = edges[:-1] + bin_width / 2
+
+    # Convert counts per bin to count rate (counts / s)
+    rate = counts / bin_width  
 
     # Create the light curve plot
     plt.figure()
-    plt.step(bin_centers, counts, where='mid')
+
+    plt.step(bin_centers, counts, where='mid', color='black', linewidth=0.3)    # Change from counts to rate if count rate is desired
     plt.xlabel("Time (s)")
-    plt.ylabel("Photon Count Rate (counts / s)")
-    plt.title("Light Curve of the Simulated GRB")
+    plt.ylabel(f"Counts / ({bin_width:g} s)")
+    #plt.title("Light Curve of the Simulated GRB")
     plt.tight_layout()
 
-    # Save the figure as a PDF file
-    plt.savefig(output_pdf)
+    # Save the figure as a figure
+    plt.savefig(output_figure, dpi=400)
     plt.close()
 
 #====================
@@ -178,8 +190,8 @@ if is_self_defined_simulated_GRB:
     # Merge light curves
     lightcurve = merge_lightcurves(BKG_lightcurve, SRC_lightcurve, grb_start)
 
-    # Save the merged light curve as a PDF figure
-    plot_lightcurve_to_pdf(lightcurve, f"./1.input/self_defined_lightcurve_1sbin_{test_fluence}_{grb_theta}_{grb_phi}.pdf")
+    # Save the merged light curve as a figure
+    plot_lightcurve_to_png(lightcurve, f"./1.input/self_defined_lightcurve_{lc_bin_size}sbin_{test_fluence}_{grb_theta}_{grb_phi}_alpha{GT_alpha}_Ep{GT_E_peak}.png")
 
 
 else: 
@@ -274,10 +286,10 @@ real_grb_info = pd.DataFrame({
     'GRB Theta (TASA)': [grb_theta_TASA], 'GRB Phi (TASA)': [grb_phi_TASA],
     'Table Number': [table_number],
     })
-real_grb_info.to_csv(f'./1.input/real_grb_info_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}.csv', index=False)
+real_grb_info.to_csv(f'./1.input/real_grb_info_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}_alpha{GT_alpha}_Ep{GT_E_peak}.csv', index=False)
 
 # Save light curve to CSV
-lightcurve.to_csv(f'./1.input/lightcurve_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}.csv', index=False)
+lightcurve.to_csv(f'./1.input/lightcurve_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}_alpha{GT_alpha}_Ep{GT_E_peak}.csv', index=False)
 
 # Save satellite attitude 
 # Q is set as no rotation for now; position is set as a random fixed point for now
@@ -291,5 +303,5 @@ satellite_attitude['Qz']   = np.zeros(100+1)
 satellite_attitude['ECIx'] = np.ones(100+1) * -12.32691165665816
 satellite_attitude['ECIy'] = np.ones(100+1) * 4215.534296188868
 satellite_attitude['ECIz'] = np.ones(100+1) * 5318.530945682411
-satellite_attitude.to_csv(f'./1.input/satellite_attitude_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}.csv', index=False)
+satellite_attitude.to_csv(f'./1.input/satellite_attitude_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}_alpha{GT_alpha}_Ep{GT_E_peak}.csv', index=False)
 #====================

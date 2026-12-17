@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Version: 2026/2/5
+# Version: 2026/4/13
 
 ### package ###
 import numpy as np
@@ -25,7 +25,7 @@ is_self_defined_simulated_GRB = True    # False: from effective area table
 
 # Select a spectrum type
 #table_number = 1 # medium energy
-# table_number = 2 # hard energy
+#table_number = 2 # hard energy
 table_number = 3 # soft energy
 
 if table_number ==1:
@@ -41,12 +41,17 @@ if is_self_defined_simulated_GRB:
     spectrum_type = 'self-defined'
 
 # GRB properties
-#test_fluence = 4e-6 # erg/cm^2
-test_fluence = 4e-6 # erg/cm^2
-#test_fluence = 9e-6
+test_fluence = 9e-6 # erg/cm^2
 
 grb_theta = 135 # deg, in mass-model coordinate
-grb_phi   = 120 # deg, in mass-model coordinate
+grb_phi   = 300 # deg, in mass-model coordinate
+
+# GT attributes
+GT_alpha = '-0p5'
+GT_E_peak = 100
+
+# Suffix
+suffix_for_output = '6bins'
 
 # Time properties
 bin_size_list = [0.001, 0.002, 0.005 ,0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10] # s
@@ -62,16 +67,20 @@ plot_color_list = ['#ff9999', '#ff9999', '#ff9999', '#ff9999', '#ff6666',
                    '#99ccff', '#99ccff', '#99ccff', '#99ccff', '#6699ff',]  
 sensor_list = ['NN', 'NP', 'NT', 'NB', 'PN', 'PP', 'PT', 'PB', 'N', 'P']
 
+# Energy bins setting
+#energy_bins = np.linspace(50, 500, 10)  # 9 bins: [50,100), [100,150), ..., [450,500]
+energy_bins = np.array([50, 100, 150, 200, 250, 350, 500])  # 6 bins: [50,100), [100,150), [150,200), [200,250), [250,350), [350,500)
+n_energy_bins = len(energy_bins) - 1    # = 6
 #====================
 
 ### function ###
-def fit_gkb(input_x, input_y, output_x):
+def fit_bkg(input_x, input_y, output_x):
     # 檢查輸入是否為空
     if len(input_x) == 0 or len(output_x) == 0:
         print(f"Warning: Empty array! input_x len={len(input_x)}, output_x len={len(output_x)}")
         return np.array([])
     
-    # Preprocess data x & y to standar distribution
+    # Preprocess data x & y to standard distribution
     scaler_x, scaler_y = StandardScaler(), StandardScaler()
     train_x = scaler_x.fit_transform(input_x[..., None]) # [..., None] = .reshape(-1, 1) to match shape
     train_y = scaler_y.fit_transform(input_y[..., None])
@@ -88,9 +97,9 @@ def fit_gkb(input_x, input_y, output_x):
 ### main code ###
 
 # Load data
-real_grb_info = pd.read_csv(f'./1.input/real_grb_info_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}.csv')
-lightcurve = pd.read_csv(f'./1.input/lightcurve_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}.csv')
-satellite_attitude = pd.read_csv(f'./1.input/satellite_attitude_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}.csv')
+real_grb_info = pd.read_csv(f'./1.input/real_grb_info_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}_alpha{GT_alpha}_Ep{GT_E_peak}.csv')
+lightcurve = pd.read_csv(f'./1.input/lightcurve_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}_alpha{GT_alpha}_Ep{GT_E_peak}.csv')
+satellite_attitude = pd.read_csv(f'./1.input/satellite_attitude_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}_alpha{GT_alpha}_Ep{GT_E_peak}.csv')
 
 # Derive info from data
 utc = datetime.strptime(real_grb_info['UTC'][0], '%Y_%m_%d_%H_%M_%S.%f')
@@ -98,12 +107,19 @@ real_total_duration = np.max(lightcurve['Time'])
 
 # Extract data and combine module
 sensor_data = []
+sensor_energy = []
+
 lightcurve_grouped = lightcurve.groupby('Detector')
 for sensor in range(8):
-    raw_time = np.array(lightcurve_grouped.get_group(sensor+1)['Time'])
-    sensor_data.append(raw_time) # 'NN', 'NP', 'NT', 'NB', 'PN', 'PP', 'PT', 'PB'
+    group = lightcurve_grouped.get_group(sensor+1)
+    raw_time = np.array(group['Time'])
+    raw_energy = np.array(group['Energy'])
+    sensor_data.append(raw_time)  # 'NN', 'NP', 'NT', 'NB', 'PN', 'PP', 'PT', 'PB'
+    sensor_energy.append(raw_energy)
 sensor_data.append(np.concatenate((sensor_data[0], sensor_data[1], sensor_data[2], sensor_data[3]))) # 'N' set
 sensor_data.append(np.concatenate((sensor_data[4], sensor_data[5], sensor_data[6], sensor_data[7]))) # 'P' set
+sensor_energy.append(np.concatenate((sensor_energy[0], sensor_energy[1], sensor_energy[2], sensor_energy[3])))  # 'N' set
+sensor_energy.append(np.concatenate((sensor_energy[4], sensor_energy[5], sensor_energy[6], sensor_energy[7])))  # 'P' set
 
 # Create empty array to store trigger
 print('Finding trigger...')
@@ -117,7 +133,7 @@ for is_shift in range(2):
                                            bins=np.arange(shifter, real_total_duration+bin_size, bin_size), 
                                            density=False)
             if np.mean(hist) > 3: # bigger time bin, can fit bkg
-                background = fit_gkb(np.arange(shifter, real_total_duration, bin_size), hist,
+                background = fit_bkg(np.arange(shifter, real_total_duration, bin_size), hist,
                                      np.arange(shifter, real_total_duration, bin_size))
             else: # smaller time bin, can't fit bkg
                 background = np.ones(len(hist)) * np.mean(hist)
@@ -206,7 +222,7 @@ for bin_size in plot_bin_list:
                                        bins=np.arange(0, real_total_duration+bin_size, bin_size), 
                                        density=False)
         if np.mean(hist) > 3: # bigger time bin, can fit bkg
-            background = fit_gkb(np.arange(0, real_total_duration, bin_size), hist,
+            background = fit_bkg(np.arange(0, real_total_duration, bin_size), hist,
                                  np.arange(0, real_total_duration, bin_size))
         else: # smaller time bin, can't fit bkg
             background = np.ones(len(hist)) * np.mean(hist)
@@ -238,7 +254,7 @@ for bin_size in plot_bin_list:
     fig1.supxlabel('Time [s]', fontsize=10)
     fig1.supylabel('Count Rate [#/s]', fontsize=10)
     fig1.tight_layout()
-    fig1.savefig(f'./2.trigger/lightcurve_{test_fluence}_bin_{bin_size}s_{grb_theta}_{grb_phi}_{spectrum_type}.png', dpi=300)
+    fig1.savefig(f'./2.trigger/lightcurve_{test_fluence}_bin_{bin_size}s_{grb_theta}_{grb_phi}_{spectrum_type}_alpha{GT_alpha}_Ep{GT_E_peak}_{suffix_for_output}.png', dpi=400)
     plt.close(fig1)
     
 #%%
@@ -290,14 +306,14 @@ print(f"len(hist_for_plot): {len(hist_for_plot)}, len(time_for_plot): {len(time_
 
 # Fit bkg to define zero and total level
 # # See possible uncertainty of real data (only pre and post window to fit bkg)
-# bkg             = fit_gkb(time_pre_post, hist_pre_post, time_for_plot)
-print(f"Before fit_gkb:")
+# bkg             = fit_bkg(time_pre_post, hist_pre_post, time_for_plot)
+print(f"Before fit_bkg:")
 print(f"  len(time_for_plot): {len(time_for_plot)}")
 print(f"  time_for_plot[:5]: {time_for_plot[:5] if len(time_for_plot) > 0 else 'EMPTY'}")
 print(f"  time_for_plot[-5:]: {time_for_plot[-5:] if len(time_for_plot) > 0 else 'EMPTY'}")
 print(f"  input_x range: [0, {real_total_duration}], step: {min_trigger_time_bin}")
 print(f"  len(hist): {len(hist)}")
-bkg = fit_gkb(np.arange(0, real_total_duration, min_trigger_time_bin), hist , time_for_plot)
+bkg = fit_bkg(np.arange(0, real_total_duration, min_trigger_time_bin), hist , time_for_plot)
 hist_src        = hist_for_plot - bkg
 hist_src_cumsum = np.cumsum(hist_src)
 zero_point      = np.mean(hist_src_cumsum[:int(trigger_backward_time/min_trigger_time_bin)])
@@ -340,46 +356,60 @@ plt.axvspan(real_grb_info['GRB Start'][0] - first_trigger_time,
 plt.xlabel('Time [s]')
 plt.ylabel('Accumulative Count [#]')
 fig.tight_layout()
-fig.savefig(f'./2.trigger/accumulative_{test_fluence}_minBin_{min_trigger_time_bin}s_minR_{sensor_list[min_R_data]}_{grb_theta}_{grb_phi}_{spectrum_type}.png', dpi=300)
+fig.savefig(f'./2.trigger/accumulative_{test_fluence}_minBin_{min_trigger_time_bin}s_minR_{sensor_list[min_R_data]}_{grb_theta}_{grb_phi}_{spectrum_type}_alpha{GT_alpha}_Ep{GT_E_peak}_{suffix_for_output}.png', dpi=400)
 
 #%%
 
 # Extract bkg and src to as output
+# bkg_for_each_sensor[sensor_idx] shape: (n_energy_bins, n_time_bins)
+# src_for_each_sensor[sensor_idx] shape: (n_energy_bins, n_time_bins)
 bkg_for_each_sensor = []
 src_for_each_sensor = []
+
 for sensor_idx in range(8):
-    hist, bin_edges = np.histogram(sensor_data[sensor_idx], 
-                                   bins=np.arange(0, real_total_duration+min_trigger_time_bin, min_trigger_time_bin), 
-                                   density=False)
-    # 計算正確的索引範圍
-    start_idx = max(0, int(np.floor(window_front/min_trigger_time_bin)))
-    end_idx = min(len(hist), int(np.ceil(window_back/min_trigger_time_bin)) + 1)
-    
-    hist_for_plot = hist[start_idx:end_idx]
-    # 修正：使用索引來生成時間陣列，避免浮點數精度問題
-    time_for_plot = (start_idx + np.arange(len(hist_for_plot))) * min_trigger_time_bin
-    
-    print(f"Sensor {sensor_idx}: len(time_for_plot)={len(time_for_plot)}")  # 除錯
-    #hist_for_plot = hist[int(window_front/min_trigger_time_bin): int(window_back/min_trigger_time_bin)+1]
-    #time_for_plot = np.arange(window_front, window_back+min_trigger_time_bin, min_trigger_time_bin)[:len(hist_for_plot)]
-    bkg = fit_gkb(np.arange(0, real_total_duration, min_trigger_time_bin), hist, time_for_plot)
-    hist_src = hist_for_plot - bkg
-    bkg_for_each_sensor.append(bkg)
-    src_for_each_sensor.append(hist_src)
-    
+    bkg_per_ebin = []
+    src_per_ebin = []
+    for ebin_idx in range(n_energy_bins):
+        e_lo, e_hi = energy_bins[ebin_idx], energy_bins[ebin_idx + 1]
+        mask = (sensor_energy[sensor_idx] >= e_lo) & (sensor_energy[sensor_idx] < e_hi)
+        time_in_ebin = sensor_data[sensor_idx][mask]
+
+        hist, bin_edges = np.histogram(time_in_ebin,
+                                       bins=np.arange(0, real_total_duration + min_trigger_time_bin, min_trigger_time_bin),
+                                       density=False)
+        start_idx = max(0, int(np.floor(window_front / min_trigger_time_bin)))
+        end_idx   = min(len(hist), int(np.ceil(window_back / min_trigger_time_bin)) + 1)
+
+        hist_for_plot = hist[start_idx:end_idx]
+        time_for_plot = (start_idx + np.arange(len(hist_for_plot))) * min_trigger_time_bin
+
+        bkg      = fit_bkg(np.arange(0, real_total_duration, min_trigger_time_bin), hist, time_for_plot)
+        hist_src = hist_for_plot - bkg
+        bkg_per_ebin.append(bkg)
+        src_per_ebin.append(hist_src)
+
+    bkg_for_each_sensor.append(bkg_per_ebin)   # shape: [8][9][n_time_bins]
+    src_for_each_sensor.append(src_per_ebin)
+
 # Sum over bkg and src counts in T90
+# sensor_src_count_list[sensor_idx][ebin_idx] = scalar count
 sensor_bkg_count_list = []
 sensor_src_count_list = []
 for sensor_idx in range(8):
-    sensor_bkg_count_list.append(np.sum(bkg_for_each_sensor[sensor_idx][
-        int((trigger_backward_time + T05_to_trigger)/min_trigger_time_bin): int((trigger_backward_time + T95_to_trigger)/min_trigger_time_bin)+1
-        ]))
-    sensor_src_count_list.append(np.sum(src_for_each_sensor[sensor_idx][
-        int((trigger_backward_time + T05_to_trigger)/min_trigger_time_bin): int((trigger_backward_time + T95_to_trigger)/min_trigger_time_bin)+1
-        ]))
+    bkg_counts_per_ebin = []
+    src_counts_per_ebin = []
+    for ebin_idx in range(n_energy_bins):
+        t_start_idx = int((trigger_backward_time + T05_to_trigger) / min_trigger_time_bin)
+        t_end_idx   = int((trigger_backward_time + T95_to_trigger) / min_trigger_time_bin) + 1
+        bkg_val = np.sum(bkg_for_each_sensor[sensor_idx][ebin_idx][t_start_idx:t_end_idx])
+        src_val = np.sum(src_for_each_sensor[sensor_idx][ebin_idx][t_start_idx:t_end_idx])
+        bkg_counts_per_ebin.append(max(bkg_val, 0))  # Ensure non-negative count
+        src_counts_per_ebin.append(max(src_val, 0))  # Ensure non-negative count
+    sensor_bkg_count_list.append(bkg_counts_per_ebin)
+    sensor_src_count_list.append(src_counts_per_ebin)
 
 # Mimic to deal with attitude data
-satellite_attitude = pd.read_csv(f'./1.input/satellite_attitude_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}.csv')
+satellite_attitude = pd.read_csv(f'./1.input/satellite_attitude_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}_alpha{GT_alpha}_Ep{GT_E_peak}.csv')
 trigger_mid_time       = (T25 + T75)/2
 trigger_mid_time_idx = (np.abs(satellite_attitude['Time'] - trigger_mid_time)).argmin()
 Qw   = satellite_attitude['Qw'][trigger_mid_time_idx]
@@ -391,29 +421,27 @@ ECIy = satellite_attitude['ECIy'][trigger_mid_time_idx]
 ECIz = satellite_attitude['ECIz'][trigger_mid_time_idx]
 
 # Save trigger output
+src_bkg_dict = {}
+sensor_names = ['NN', 'NP', 'NT', 'NB', 'PN', 'PP', 'PT', 'PB']
+for sensor_idx, name in enumerate(sensor_names):
+    for ebin_idx in range(n_energy_bins):
+        e_lo = int(energy_bins[ebin_idx])
+        e_hi = int(energy_bins[ebin_idx + 1])
+        src_bkg_dict[f'{name} SRC Count ({e_lo}-{e_hi}keV)'] = [sensor_src_count_list[sensor_idx][ebin_idx]]
+for sensor_idx, name in enumerate(sensor_names):
+    for ebin_idx in range(n_energy_bins):
+        e_lo = int(energy_bins[ebin_idx])
+        e_hi = int(energy_bins[ebin_idx + 1])
+        src_bkg_dict[f'{name} BKG Count ({e_lo}-{e_hi}keV)'] = [sensor_bkg_count_list[sensor_idx][ebin_idx]]
+
 trigger_output = pd.DataFrame({
     'Trigger UTC': [real_grb_info['UTC'][0]], 
     'Trigger Min Time Bin': [min_trigger_time_bin],
     'T50': [round(T50, 3)],
     'T90': [round(T90, 3)],
-    'NN SRC Count': [sensor_src_count_list[0]], 
-    'NP SRC Count': [sensor_src_count_list[1]], 
-    'NT SRC Count': [sensor_src_count_list[2]], 
-    'NB SRC Count': [sensor_src_count_list[3]], 
-    'PN SRC Count': [sensor_src_count_list[4]], 
-    'PP SRC Count': [sensor_src_count_list[5]], 
-    'PT SRC Count': [sensor_src_count_list[6]], 
-    'PB SRC Count': [sensor_src_count_list[7]], 
-    'NN BKG Count': [sensor_bkg_count_list[0]], 
-    'NP BKG Count': [sensor_bkg_count_list[1]], 
-    'NT BKG Count': [sensor_bkg_count_list[2]], 
-    'NB BKG Count': [sensor_bkg_count_list[3]], 
-    'PN BKG Count': [sensor_bkg_count_list[4]], 
-    'PP BKG Count': [sensor_bkg_count_list[5]], 
-    'PT BKG Count': [sensor_bkg_count_list[6]], 
-    'PB BKG Count': [sensor_bkg_count_list[7]], 
+    **src_bkg_dict,  
     'Qw': [Qw], 'Qx': [Qx], 'Qy': [Qy], 'Qz': [Qz], 
     'ECIx': [ECIx], 'ECIy': [ECIy], 'ECIz': [ECIz], 
     })
-trigger_output.to_csv(f'./2.trigger/trigger_output_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}.csv', index=False)
+trigger_output.to_csv(f'./2.trigger/trigger_output_{test_fluence}_{grb_theta}_{grb_phi}_{spectrum_type}_alpha{GT_alpha}_Ep{GT_E_peak}_{suffix_for_output}.csv', index=False)
 #====================

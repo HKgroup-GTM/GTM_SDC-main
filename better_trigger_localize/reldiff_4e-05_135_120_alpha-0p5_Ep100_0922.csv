@@ -1,0 +1,2 @@
+case,max_rel_diff(%),max_diff_column,min_rel_diff(%),min_diff_column,max_count_diff,max_count_diff_column,min_count_diff,min_count_diff_column,n_compared,n_skipped,n_count_compared
+4e-05_135_120_alpha-0p5_Ep100,73.4503,PN SRC Count (350-500keV),-84.2757,NP SRC Count (350-500keV),127.805,PB SRC Count (50-100keV),0.0638017,NN SRC Count (350-500keV),96,0,96
