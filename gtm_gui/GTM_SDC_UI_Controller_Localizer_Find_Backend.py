@@ -4,23 +4,51 @@
 Created on Tue Aug 15 18:00:25 2023
 
 @author: jasonpbu & hank
+
+Backend of Find Trigger in the Localizer tab.
+
+  - csv2df / slice_GTI: read and slice the decoder output (used by Preview Light Curve)
+  - GRB trigger search, T50/T90 and T90 source/background counts (run_trigger)
+  - decoder output -> per-detector arrays, Trigger UTC / attitude look-ups, output paths
+
+The trigger algorithm is ported from better_trigger_localize/2.report_trigger_for_thesis_appendix.py
+(version 2026/9/23). Every numerical step is kept identical to that script so the
+results match it exactly; only the following were changed:
+  - module-level script -> run_trigger() function, no hard-coded file names
+  - ground-truth inputs (real_grb_info, satellite_attitude) removed
+  - the Poisson threshold p-value and the main energy band are parameters
+  - times are shifted by a time origin (floor of the earliest event to the
+    bkg_bin_size grid); for data that starts within the first second the
+    origin is 0 and nothing changes
+  - plots can be drawn in a light (white background) or dark style
+
+The algorithm part has no Qt dependency; progress and log messages go through callbacks.
+For now the ADC column is taken as energy in keV (energy calibration will be
+added before the Localizer later). Gain is ignored.
 """
 
 ### package ###
+import os
+import re
+from datetime import datetime, timedelta
+from itertools import product
+
 import numpy as np
 import pandas as pd
-from datetime import datetime
-from itertools import product
+import matplotlib
+matplotlib.use('Agg')  # off-screen rendering, safe to call from a worker thread
 import matplotlib.pyplot as plt
 plt.style.use('default')
-from scipy.stats import poisson
-from sklearn.pipeline import make_pipeline
+
 from sklearn.preprocessing import StandardScaler
-from sklearn.linear_model import LinearRegression
 from sklearn.preprocessing import PolynomialFeatures
+from sklearn.linear_model import LinearRegression
+from sklearn.pipeline import make_pipeline
+
+from scipy.stats import poisson
 #====================
 
-### function ###
+### function: read and slice the decoder output ###
 def csv2df(csv):
     
     # Convert csv to data frame
@@ -38,561 +66,810 @@ def slice_GTI(df, t0, t1):
     
     return sliced_df
 
-def split_df(df):
 
-    # Create empty list to store different case
-    df_list = []
-    df_name_list = []
-    
-    # Group by GTM ID
-    df_grouped_gtm_id = df.groupby(['GTM ID'])
-    
-    # Extract grouped data
-    for gtm_id in df_grouped_gtm_id.groups.keys():
-        df_gtm_id_temp = df_grouped_gtm_id.get_group((gtm_id))
-        
-        # Cache grouped data
-        df_list.append(df_gtm_id_temp)
-        if gtm_id == 0: # master
-            df_name_list.append('Master')
-        else: # salve
-            df_name_list.append('Slave')
-        
-        # Group by Sensor Name
-        df_grouped_sensor_name = df_gtm_id_temp.groupby(['Sensor Name'])
-        
-        # Extract grouped data
-        for sensor_name in df_grouped_sensor_name.groups.keys():
-            df_sensor_name_temp = df_grouped_sensor_name.get_group((sensor_name))
-            
-            # Cache grouped data
-            df_list.append(df_sensor_name_temp)
-            df_name_list.append(sensor_name)
-    
-    return df_list, df_name_list
-
-def find_trigger(file_name, df, df_list, df_name_list, bin_size_list, threshold_p_value=0.001):
-
-    # Define data start & end time
-    data_start_time = np.min(df['Relative Time'])
-    data_end_time = np.max(df['Relative Time'])
-
-    # Create empty list to store all possible trigger & end time
-    trigger_time_list = []
-    end_time_list = []
-    trigger_bin_size_list = []
-
-    for shift_flag in range(2): # with or without shift
-        
-        for bin_size in bin_size_list: # run all bin size
-            
-            # Calculate shift
-            shift = bin_size * (shift_flag * 0.5)
-            
-            # Calculate number of bin
-            bin_number = int(np.floor( (data_end_time - data_start_time - shift) / bin_size ))
-            
-            # Calculate bin edge
-            bin_edges = np.linspace(data_start_time+shift, data_start_time+shift+(bin_number*bin_size), num=bin_number, endpoint=True)
-            
-            # Create empty list to store trigger & end time in certain bin size
-            trigger_time_temp_list = []
-            end_time_temp_list = []
-            
-            # Create figure
-            fig, axs = plt.subplots(2, 5, figsize=(15, 8), dpi=300, constrained_layout=True)
-            
-            print('==============================')
-            print(f'bin size  : {bin_size}')
-            print(f'shift flag: {shift_flag}')
-            
-            for data_idx, data in enumerate(df_list): # run M, M1~4, S & S1~4
-                
-                data = data.groupby('Relative Time')['ADC'].sum().reset_index()
-                
-                # Bin data
-                hist, bin_edges = \
-                np.histogram(data['Relative Time'], bins=bin_edges, density=False)
-                
-                if np.mean(hist) > 3:
-                    background = fit_bkg(bin_edges[:-1], hist, bin_edges[:-1])
-                    threshold = np.nan_to_num(poisson.ppf(1 - threshold_p_value/bin_number, background))
-                else:
-                    background = np.ones(len(hist)) * np.mean(hist)
-                    threshold = poisson.ppf(1 - threshold_p_value/bin_number, background)
-                    
-                # Old version: only exclude bins higher than threshold
-                # trigger_time_index = np.argwhere(hist > threshold)
-                # hist2 = np.delete(hist,trigger_time_index)
-                # bin_edges2 = np.delete(bin_edges[:-1], trigger_time_index)
-                # 
-                # exclude_times=1
-                # while len(trigger_time_index)>0:
-                #     
-                #     # print(f'len of bin_edges2: {len(bin_edges2[:-1])}')
-                #     # print(f'len of hist2: {len(hist2)}')
-                #     # print(marker_1)
-                #     exclude_times+=1
-                #     
-                #     if np.mean(hist2) > 3:
-                #         background = fit_bkg(bin_edges2, hist2, bin_edges[:-1])
-                #         threshold = np.nan_to_num(poisson.ppf(1 - 0.001/bin_number, background))
-                #         background2 = fit_bkg(bin_edges2, hist2, bin_edges2)
-                #         threshold2 = np.nan_to_num(poisson.ppf(1 - 0.001/bin_number, background2))
-                #         
-                #         
-                #     else:
-                #         background = np.ones(len(hist)) * np.mean(hist2)
-                #         threshold = poisson.ppf(1 - 0.001/bin_number, background)
-                #         background2 = np.ones(len(hist2)) * np.mean(hist2)
-                #         threshold2 = poisson.ppf(1 - 0.001/bin_number, background2)
-                #         
-                #     trigger_time_index = np.argwhere(hist2 > threshold2)
-                #     hist2 = np.delete(hist2,trigger_time_index)
-                #     bin_edges2 = np.delete(bin_edges2, trigger_time_index)
-                #     
-                #     if exclude_times > 50:
-                #         break
-                
-                # New version: exclude all bins between first and last trigger bin
-                trigger_time_index = np.argwhere(hist > threshold)
-                if len(trigger_time_index) > 0:
-                    exclude_start = trigger_time_index[0][0]
-                    exclude_end = trigger_time_index[-1][0]
-                    exclude_index = np.arange(exclude_start, exclude_end + 1)
-                else:
-                    exclude_index = []
-                    
-                hist2 = np.delete(hist, exclude_index)
-                bin_edges2 = np.delete(bin_edges[:-1], exclude_index)
-                
-                exclude_times = 1
-                while len(trigger_time_index) > 0:
-                    
-                    exclude_times += 1
-                    
-                    if np.mean(hist2) > 3:
-                        background = fit_bkg(bin_edges2, hist2, bin_edges[:-1])
-                        threshold = np.nan_to_num(poisson.ppf(1 - threshold_p_value/bin_number, background))
-                        background2 = fit_bkg(bin_edges2, hist2, bin_edges2)
-                        threshold2 = np.nan_to_num(poisson.ppf(1 - threshold_p_value/bin_number, background2))
-                    else:
-                        background = np.ones(len(hist)) * np.mean(hist2)
-                        threshold = poisson.ppf(1 - threshold_p_value/bin_number, background)
-                        background2 = np.ones(len(hist2)) * np.mean(hist2)
-                        threshold2 = poisson.ppf(1 - threshold_p_value/bin_number, background2)
-                        
-                    trigger_time_index = np.argwhere(hist2 > threshold2)
-                    if len(trigger_time_index) > 0:
-                        exclude_start = trigger_time_index[0][0]
-                        exclude_end = trigger_time_index[-1][0]
-                        exclude_index = np.arange(exclude_start, exclude_end + 1)
-                        
-                        hist2 = np.delete(hist2, exclude_index)
-                        bin_edges2 = np.delete(bin_edges2, exclude_index)
-                    
-                    if exclude_times > 50:
-                        break
-                    
-                    
-                
-                # Pick up triggered bin
-                pass_threshold_arg = np.argwhere(hist > threshold)
-                
-                # Calculate trigger & end time in certain case
-                if len(pass_threshold_arg) != 0:
-                    trigger_time_temp = data_start_time + bin_size * (pass_threshold_arg[0] + (shift_flag * 0.5))
-                    end_time_temp = data_start_time + bin_size * (pass_threshold_arg[-1] + (shift_flag * 0.5)) + bin_size
-                    
-                    print(f'{df_name_list[data_idx]}: {trigger_time_temp[0]} to {end_time_temp[0]}')
-                    
-                    # Cache trigger & end time in certain case
-                    trigger_time_temp_list.append(trigger_time_temp)
-                    trigger_time_list.append(trigger_time_temp)
-                    end_time_temp_list.append(end_time_temp)
-                    end_time_list.append(end_time_temp)
-                    trigger_bin_size_list.append(bin_size)
-                    
-                # Plot light curve, bkg & threshold
-                ax = list(product('01', '01234'))[data_idx]
-                axs[int(ax[0]), int(ax[1])].set_title(df_name_list[data_idx])
-                axs[int(ax[0]), int(ax[1])].plot(bin_edges[:-1], hist/bin_size, color='black')
-                if np.mean(hist) > 3:
-                    axs[int(ax[0]), int(ax[1])].plot(bin_edges[:-1], background/bin_size, color='green')
-                else:
-                    axs[int(ax[0]), int(ax[1])].plot(bin_edges[:-1], background/bin_size, color='blue')
-                axs[int(ax[0]), int(ax[1])].plot(bin_edges[:-1], threshold/bin_size, color='red')
-                # axs[int(ax[0]), int(ax[1])].set_ylim([0, 1600])
-            
-            # # Plot min trigger & max end time in certain case
-            # for ax in list(product('01', '01234')): # run all ax
-            #     axs[int(ax[0]), int(ax[1])].axvline(np.min(trigger_time_temp_list), color='gray')
-            #     axs[int(ax[0]), int(ax[1])].axvline(np.max(end_time_temp_list), color='gray')
-            
-            fig.supxlabel('Time [s]')
-            fig.supylabel('Count Rate [#/s]')
-            fig.suptitle(f'Light Curve (time bin = {bin_size} s, shift flag = {shift_flag})')
-            fig.savefig(f'../level_2/{file_name}_lc_shift={shift_flag}_{bin_size}s.png')
-            plt.close()
-            
-    # Calculate trigger & end time
-    if trigger_time_list != []:
-        trigger_time = np.min(trigger_time_list)
-        end_time = np.max(end_time_list)
-        best_bin_size = np.min(trigger_bin_size_list)
-        print('==============================')
-        print(f'Trigger time: {trigger_time}')
-        print(f'End time: {end_time}')
-        print(f'Min trigger time bin: {best_bin_size}')
-    else:
-        trigger_time = None
-        end_time = None
-        best_bin_size = None
-        print('==============================')
-        print('No any trigger was detected!')
-    
-    return trigger_time, end_time, best_bin_size
-
-def fit_bkg(x, y, text_x):
-    
-    # Preprocess data x & y to standar distribution
-    scaler_x, scaler_y = StandardScaler(), StandardScaler()
-    train_x = scaler_x.fit_transform(x[..., None]) # X[..., None] = X.reshape(-1, 1) and giving train_x with the similar shape
-    train_y = scaler_y.fit_transform(y[..., None])
-    
-    # Fit model
-    model = make_pipeline(LinearRegression()) # PolynomialFeatures(2)?
-    model.fit(train_x, train_y.ravel())
-    
-    # Do some prediction
-    prediction = scaler_y.inverse_transform(
-        model.predict(scaler_x.transform(text_x[..., None])).reshape(-1, 1)
-    )
-    
-    return prediction.flatten()
-
-def find_time_info(file_name, df_list, df_name_list, trigger_time, end_time, best_bin_size, best_case_name, threshold_p_value=0.001):
-
-    # Decide forward & backward time bin number
-    forward_time_bin_number = 50
-    backward_time_bin_number = 50
-
-    # Define data with grb start & end time (trigger_time as 0)
-    data_with_grb_start_time = - best_bin_size * forward_time_bin_number
-    data_with_grb_end_time = end_time + best_bin_size * backward_time_bin_number - trigger_time
-
-    # Calculate number of bin
-    bin_number = int(np.floor( (data_with_grb_end_time - data_with_grb_start_time) / best_bin_size ))
-
-    # Calculate bin edge
-    bin_edges = np.linspace(data_with_grb_start_time, data_with_grb_start_time+(bin_number*best_bin_size), num=bin_number, endpoint=True)
-
-    # Create figure
-    fig, axs = plt.subplots(2, 5, figsize=(15, 8), dpi=300, constrained_layout=True)
-
-    for data_idx, data in enumerate(df_list): # run M, M1~4, S & S1~4
-
-        data = data.groupby('Relative Time')['ADC'].sum().reset_index()
-        
-        # Bin data
-        hist, bin_edges = \
-        np.histogram(data['Relative Time']-trigger_time, bins=bin_edges, density=False)
-            
-        # Fit bkg
-        # used_head_tail_bin = 50
-        # bkg = fit_bkg(x=np.concatenate((bin_edges[:used_head_tail_bin], bin_edges[-used_head_tail_bin:])), 
-        #               y=np.concatenate((hist[:used_head_tail_bin], hist[-used_head_tail_bin:])), 
-        #               text_x=bin_edges[:-1])
-        
-        # Fit bkg by iteratively excluding bins higher than Poisson threshold
-        if np.mean(hist) > 3:
-            bkg = fit_bkg(bin_edges[:-1], hist, bin_edges[:-1])
-            threshold = np.nan_to_num(poisson.ppf(1 - threshold_p_value/bin_number, bkg))
-        else:
-            bkg = np.ones(len(hist)) * np.mean(hist)
-            threshold = poisson.ppf(1 - threshold_p_value/bin_number, bkg)
-            
-        # Old version: only exclude bins higher than threshold
-        # trigger_time_index = np.argwhere(hist > threshold)
-        # hist2 = np.delete(hist, trigger_time_index)
-        # bin_edges2 = np.delete(bin_edges[:-1], trigger_time_index)
-        # 
-        # exclude_times = 1
-        # while len(trigger_time_index) > 0:
-        #     
-        #     exclude_times += 1
-        #     
-        #     if np.mean(hist2) > 3:
-        #         bkg = fit_bkg(bin_edges2, hist2, bin_edges[:-1])
-        #         threshold = np.nan_to_num(poisson.ppf(1 - 0.001/bin_number, bkg))
-        #         bkg2 = fit_bkg(bin_edges2, hist2, bin_edges2)
-        #         threshold2 = np.nan_to_num(poisson.ppf(1 - 0.001/bin_number, bkg2))
-        #     else:
-        #         bkg = np.ones(len(hist)) * np.mean(hist2)
-        #         threshold = poisson.ppf(1 - 0.001/bin_number, bkg)
-        #         bkg2 = np.ones(len(hist2)) * np.mean(hist2)
-        #         threshold2 = poisson.ppf(1 - 0.001/bin_number, bkg2)
-        #         
-        #     trigger_time_index = np.argwhere(hist2 > threshold2)
-        #     hist2 = np.delete(hist2, trigger_time_index)
-        #     bin_edges2 = np.delete(bin_edges2, trigger_time_index)
-        #     
-        #     if exclude_times > 50:
-        #         break
-        
-        # New version: exclude all bins between first and last trigger bin
-        trigger_time_index = np.argwhere(hist > threshold)
-        if len(trigger_time_index) > 0:
-            exclude_start = trigger_time_index[0][0]
-            exclude_end = trigger_time_index[-1][0]
-            exclude_index = np.arange(exclude_start, exclude_end + 1)
-        else:
-            exclude_index = []
-            
-        hist2 = np.delete(hist, exclude_index)
-        bin_edges2 = np.delete(bin_edges[:-1], exclude_index)
-        
-        exclude_times = 1
-        while len(trigger_time_index) > 0:
-            
-            exclude_times += 1
-            
-            if np.mean(hist2) > 3:
-                bkg = fit_bkg(bin_edges2, hist2, bin_edges[:-1])
-                threshold = np.nan_to_num(poisson.ppf(1 - threshold_p_value/bin_number, bkg))
-                bkg2 = fit_bkg(bin_edges2, hist2, bin_edges2)
-                threshold2 = np.nan_to_num(poisson.ppf(1 - threshold_p_value/bin_number, bkg2))
-            else:
-                bkg = np.ones(len(hist)) * np.mean(hist2)
-                threshold = poisson.ppf(1 - threshold_p_value/bin_number, bkg)
-                bkg2 = np.ones(len(hist2)) * np.mean(hist2)
-                threshold2 = poisson.ppf(1 - threshold_p_value/bin_number, bkg2)
-                
-            trigger_time_index = np.argwhere(hist2 > threshold2)
-            if len(trigger_time_index) > 0:
-                exclude_start = trigger_time_index[0][0]
-                exclude_end = trigger_time_index[-1][0]
-                exclude_index = np.arange(exclude_start, exclude_end + 1)
-                
-                hist2 = np.delete(hist2, exclude_index)
-                bin_edges2 = np.delete(bin_edges2, exclude_index)
-            
-            if exclude_times > 50:
-                break
-            
-        # Plot light curve, bkg & threshold
-        ax = list(product('01', '01234'))[data_idx]
-        axs[int(ax[0]), int(ax[1])].set_title(df_name_list[data_idx])
-        axs[int(ax[0]), int(ax[1])].plot(bin_edges[:-1], hist/best_bin_size, color='black')
-        axs[int(ax[0]), int(ax[1])].plot(bin_edges[:-1], bkg/best_bin_size, color='blue')
-        axs[int(ax[0]), int(ax[1])].axvline(0, color='gray')
-        axs[int(ax[0]), int(ax[1])].axvline(end_time-trigger_time, color='gray')
-        axs[int(ax[0]), int(ax[1])].set_ylim([0, 1600])
-        
-        if df_name_list[data_idx] == best_case_name: # use it to decide T50 & T90
-            
-            # Total data - bkg = src
-            src = hist - bkg
-            
-            # Accumulate src
-            src_cumsum = np.cumsum(src)
-            
-            # Average accumulated src in forward time bin to get zero point
-            zero_point = np.mean(src_cumsum[:forward_time_bin_number])
-            
-            # Correct accumulated src by zero point
-            src_cumsum_correct = src_cumsum - zero_point
-            
-            # Average accumulated correct src in backward time bin to get total flux
-            total_flux = np.mean(src_cumsum_correct[-backward_time_bin_number:])
-            
-            # Get t05 ~ t95
-            t05 = data_with_grb_start_time + best_bin_size * (np.where(np.diff(np.sign(src_cumsum_correct - total_flux * 0.05)))[0][-1]+1) # -1 for last one    
-            t25 = data_with_grb_start_time + best_bin_size * (np.where(np.diff(np.sign(src_cumsum_correct - total_flux * 0.25)))[0][-1]+1)
-            t75 = data_with_grb_start_time + best_bin_size * (np.where(np.diff(np.sign(src_cumsum_correct - total_flux * 0.75)))[0][0] +1) # 0 for first one 
-            t95 = data_with_grb_start_time + best_bin_size * (np.where(np.diff(np.sign(src_cumsum_correct - total_flux * 0.95)))[0][0] +1)
-            
-            # Get t50 & t90
-            t50 = t75 - t25
-            t90 = t95 - t05
-            
-            
-
-    fig.supxlabel('Time [s]')
-    fig.supylabel('Count Rate [#/s]')
-    fig.suptitle(f'Light Curve for Accumulation (best time bin = {best_bin_size} s)')
-    fig.savefig(f'../level_2/{file_name}_lc_accumulation_{best_bin_size}s.png')
-    plt.close()
-
-    # Plot
-    fig = plt.figure(dpi=300)
-    plt.plot(bin_edges[:-1], src_cumsum_correct, color='black')
-
-    plt.axvline(0, color='gray')
-    plt.axvline(end_time-trigger_time, color='gray')
-
-    plt.axhline(0, color='gray', linestyle='dashed')
-    plt.axhline(total_flux, color='gray', linestyle='dashed')
-
-    plt.axvline(t05, color='green')
-    plt.axvline(t25, color='blue')
-    plt.axvline(t75, color='blue')
-    plt.axvline(t95, color='green')
-
-    plt.axhline(total_flux*0.05, color='green', linestyle='dashed')
-    plt.axhline(total_flux*0.25, color='blue', linestyle='dashed')
-    plt.axhline(total_flux*0.75, color='blue', linestyle='dashed')
-    plt.axhline(total_flux*0.95, color='green', linestyle='dashed')
-
-    plt.xlabel('Time [s]')
-    plt.ylabel('Accumulated Count [#]')
-    fig.savefig(f'../level_2/{file_name}_accumulation.png')
-    plt.close()
-    
-    return data_with_grb_start_time, data_with_grb_end_time, bin_edges, t05, t25, t75, t95, t50, t90
-    
-def report_trigger_info(file_name, df_list, df_name_list, trigger_time, data_with_grb_start_time, data_with_grb_end_time,\
-                        t05, t25, t75, t95, t50, t90, best_bin_edges, best_bin_size): # , attitude_csv
-    
-    # Create dictionary to store count in t90
-    dict_count = {
-        'M1 SRC Count': [], 'M2 SRC Count': [], 'M3 SRC Count': [], 'M4 SRC Count': [],
-        'S1 SRC Count': [], 'S2 SRC Count': [], 'S3 SRC Count': [], 'S4 SRC Count': [],
-        'M1 BKG Count': [], 'M2 BKG Count': [], 'M3 BKG Count': [], 'M4 BKG Count': [],
-        'S1 BKG Count': [], 'S2 BKG Count': [], 'S3 BKG Count': [], 'S4 BKG Count': [],
-    }
-    brightest = 0
-    for data_idx, data in enumerate(df_list): # run M, M1~4, S & S1~4
-        
-        if (df_name_list[data_idx] != 'Master') and (df_name_list[data_idx] != 'Slave'): # only run M1~4 & S1~4
-        
-            # Bin data
-            hist, bin_edges = \
-            np.histogram(data['Relative Time']-trigger_time, bins=best_bin_edges, density=False)
-                
-            # Fit bkg 有問題
-            used_head_tail_bin = 50
-            bkg = fit_bkg(x=np.concatenate((bin_edges[:used_head_tail_bin], bin_edges[-used_head_tail_bin:])), 
-                          y=np.concatenate((hist[:used_head_tail_bin], hist[-used_head_tail_bin:])), 
-                          text_x=bin_edges[:-1])
-            
-            # Total data - bkg = src
-            src = hist - bkg
-            
-            # if GRB > 10 sec , find the brighest 10 sec for a better localization
-            if t90 > 10 :
-                
-                # use 10 sec bin go through histgram , report the heighest 10 sec bin
-                num_of_bins = 10 // best_bin_size
-                
-                for src_index in range(int(len(src) - num_of_bins)) :
-                    brightness = np.sum(src[src_index : src_index + num_of_bins ])
-                    if brightness > brightest:
-                        # print(f'case:{df_name_list[data_idx]},brightness:{brightness},brightest:{brightest}')
-                        brightest = brightness
-                        brightest_time_index = src_index
-                                   
-            else:
-                # Calculate arg of t05 & t95
-                t05_arg = int((t05-data_with_grb_start_time)/best_bin_size)
-                t95_arg = int((t95-data_with_grb_start_time)/best_bin_size)
-                
-                # Save count info.
-                dict_count[f'{df_name_list[data_idx]} SRC Count'].append(
-                    np.sum(src[t05_arg:t95_arg+1])
-                    )
-                dict_count[f'{df_name_list[data_idx]} BKG Count'].append(
-                    np.sum(bkg[t05_arg:t95_arg+1])
-                    )
-                trigger_time_index = 0
-        
-    if t90 > 10:
-        for data_idx, data in enumerate(df_list):   
-            if (df_name_list[data_idx] != 'Master') and (df_name_list[data_idx] != 'Slave'): # only run M1~4 & S1~4
-        
-                # Bin data
-                hist, bin_edges = \
-                np.histogram(data['Relative Time']-trigger_time, bins=best_bin_edges, density=False)
-                    
-                # Fit bkg 有問題
-                used_head_tail_bin = 50
-                bkg = fit_bkg(x=np.concatenate((bin_edges[:used_head_tail_bin], bin_edges[-used_head_tail_bin:])), 
-                            y=np.concatenate((hist[:used_head_tail_bin], hist[-used_head_tail_bin:])), 
-                            text_x=bin_edges[:-1])
-                
-                # Total data - bkg = src
-                src = hist - bkg         
-                # Save count info.        
-                dict_count[f'{df_name_list[data_idx]} SRC Count'].append(
-                    np.sum(src[brightest_time_index:brightest_time_index+num_of_bins])
-                    )
-                dict_count[f'{df_name_list[data_idx]} BKG Count'].append(
-                    np.sum(bkg[brightest_time_index:brightest_time_index+num_of_bins])
-                    )
-        trigger_time_index = brightest_time_index*best_bin_size - used_head_tail_bin*best_bin_size
-        # print(trigger_time_index)
-    
-    
-    # print(trigger_time)   
-        
-    # trigger_index = np.where(np.diff(np.sign(data['Relative Time']-trigger_time-trigger_time_index)))[0][np.where(data.loc[np.where(np.diff(np.sign(data['Relative Time']-trigger_time-trigger_time_index)))]['Relative Time']!=max(data['Relative Time']))[0][0]]
-    crossing_indices = np.where(np.diff(np.sign(data['Relative Time'] - ( trigger_time + trigger_time_index ))))[0]
-    filtered_indices = crossing_indices[data.iloc[crossing_indices]['Relative Time'] != data['Relative Time'].max()]
-    trigger_index = filtered_indices[0]
-
-    # Convert dictionary to df
-    df_count = pd.DataFrame.from_dict(dict_count)
-##########################################################################
-    # Collect time info.
-    time = recover_time(
-                # day_of_year=158, 
-                # hour=2, 
-                # minute=0, 
-                # second=12, 
-                # subsecond=df_attitude.iloc[0]['Subsecond']
-                int(data.iloc[trigger_index]['Day of Year']), 
-                int(data.iloc[trigger_index]['Hour']), 
-                int(data.iloc[trigger_index]['Minute']), 
-                int(data.iloc[trigger_index]['Second'])
-            )
-    
-    dict_attitude = {
-        'ECIx': [12326.91165665816], 'ECIy': [4215534.296188868], 'ECIz': [5318530.945682411], 
-        'Qw': [5442], 'Qx': [24750], 'Qy': [60255], 'Qz': [20090],
-        }
-    df_attitude = pd.DataFrame.from_dict(dict_attitude)
-##########################################################################
-    # Collect all used data to output
-    df_output = pd.concat([df_attitude, df_count], axis=1)
-    df_output.insert(0, 'T90', [t90])
-    df_output.insert(0, 'T50', [t50])
-    df_output.insert(0, 'Trigger2T95', [t95])
-    df_output.insert(0, 'Trigger2T75', [t75])
-    df_output.insert(0, 'Trigger2T25', [t25])
-    df_output.insert(0, 'Trigger2T05', [t05])
-    df_output.insert(0, 'Min Trigger Time Bin', [best_bin_size])
-    df_output.insert(0, 'Trigger UTC', [time])
-
-    # Save output df as pkl
-    df_output.to_pickle(f'../level_2/{file_name}_trigger_output.pkl')
-    
-    return df_output
-
-def recover_time(day_of_year, hour, minute, second): # subsecond???
-    
-    # Initialize year
-    year = datetime.now().year
-     
-    # Make up 0 for strptime
-    day_of_year = str(day_of_year).rjust(3, '0')
-    hour = str(hour).rjust(2, '0')
-    minute = str(minute).rjust(2, '0')
-    second = str(second).rjust(2, '0')
-     
-    # Convert to date
-    time = \
-    datetime.strptime(f'{year}-{day_of_year} {hour}:{minute}:{second}', '%Y-%j %H:%M:%S')\
-    .strftime('%Y-%m-%d %H:%M:%S')
-     
-    return time
 #====================
+### GRB trigger search ###
+_trapezoid = getattr(np, 'trapezoid', None) or np.trapz  # np.trapz was renamed in NumPy 2
+
+### fixed algorithm settings (same values as the research script) ###
+BIN_SIZE_LIST = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10]  # s
+TRIGGER_BACKWARD_TIME = 30  # s
+TRIGGER_FORWARD_TIME = 30   # s
+TRIGGER_FORWARD_GAP = 10    # s
+BKG_BIN_SIZE = 1.0          # s
+CUMULATIVE_BIN_SIZE = 0.001  # s
+BKG_EXCLUDE_BACKWARD = 10   # s
+BKG_EXCLUDE_FORWARD = 10    # s
+ENERGY_BINS = np.array([50, 100, 150, 200, 250, 350, 500])  # keV
+DEFAULT_MAIN_ENERGY_BAND = (50, 300)  # keV, [lo, hi)
+DEFAULT_P_VALUE = 0.001
+DEFAULT_DPI = 300
+PLOT_STYLES = {'light': ('default', 'black'), 'dark': ('dark_background', 'white')}  # style, foreground
+DEFAULT_PLOT_STYLE = 'light'
+
+# Detector order used everywhere in this module
+SENSOR_LIST = ['NN', 'NP', 'NT', 'NB', 'PN', 'PP', 'PT', 'PB', 'N', 'P']
+SENSOR_NAMES = SENSOR_LIST[:8]
+
+# Plot setup (research script)
+PLOT_ORDER_LIST = [6, 7, 5, 4, 9,  # 'PT', 'PB', 'PP', 'PN', 'P'
+                   2, 3, 1, 0, 8]  # 'NT', 'NB', 'NP', 'NN', 'N'
+PLOT_AXS = list(product([0, 1], [0, 1, 2, 3, 4]))
+PLOT_COLOR_LIST = ['#ff9999', '#ff9999', '#ff9999', '#ff9999', '#ff6666',
+                   '#99ccff', '#99ccff', '#99ccff', '#99ccff', '#6699ff']
+
+
+class TriggerError(RuntimeError):
+    """Raised when no trigger can be found or a fit cannot be done."""
+
+
+#====================
+### functions copied from the research script ###
+def fit_bkg(input_x, input_y, output_x):
+    """Single 2nd-order polynomial background fit (kept for the trigger search)."""
+    if len(input_x) == 0 or len(output_x) == 0:
+        print(f"Warning: Empty array! input_x len={len(input_x)}, output_x len={len(output_x)}")
+        return np.array([])
+
+    scaler_x, scaler_y = StandardScaler(), StandardScaler()
+    train_x = scaler_x.fit_transform(input_x[..., None])
+    train_y = scaler_y.fit_transform(input_y[..., None])
+    model = make_pipeline(PolynomialFeatures(2), LinearRegression())
+    model.fit(train_x, train_y.ravel())
+    Predictions = scaler_y.inverse_transform(
+        model.predict(scaler_x.transform(output_x[..., None])).reshape(-1, 1)
+    )
+    return Predictions.flatten()
+
+
+def fit_bkg_rate_model(input_x, input_y, bin_size):
+    """
+    Fit a 2nd-order polynomial to counts per `bin_size` bin and return a continuous
+    background rate function r(t) [counts/s], clipped at 0. The function carries
+    r(t) = c0 + c1*t + c2*t^2 (before clipping) in its `coef` attribute.
+    """
+    if len(input_x) < 3:
+        raise TriggerError(f"Not enough bins to fit background: only {len(input_x)} available.")
+
+    scaler_x, scaler_y = StandardScaler(), StandardScaler()
+    train_x = scaler_x.fit_transform(np.asarray(input_x, dtype=float)[..., None])
+    train_y = scaler_y.fit_transform(np.asarray(input_y, dtype=float)[..., None])
+    model = make_pipeline(PolynomialFeatures(2), LinearRegression())
+    model.fit(train_x, train_y.ravel())
+
+    def rate_func(output_x):
+        output_x = np.atleast_1d(np.asarray(output_x, dtype=float))
+        counts_per_bin = scaler_y.inverse_transform(
+            model.predict(scaler_x.transform(output_x[..., None])).reshape(-1, 1)
+        ).flatten()
+        return np.clip(counts_per_bin / bin_size, a_min=0.0, a_max=None)
+
+    # Convert standardized coefficients back to the time axis
+    lr = model.named_steps['linearregression']
+    b0 = lr.intercept_ + lr.coef_[0]
+    b1, b2 = lr.coef_[1], lr.coef_[2]
+    mu_x, s_x = scaler_x.mean_[0], scaler_x.scale_[0]
+    mu_y, s_y = scaler_y.mean_[0], scaler_y.scale_[0]
+    k1, k2 = b1 / s_x, b2 / s_x**2
+    c2 = s_y * k2
+    c1 = s_y * (k1 - 2.0 * k2 * mu_x)
+    c0 = mu_y + s_y * (b0 - k1 * mu_x + k2 * mu_x**2)
+    rate_func.coef = np.array([c0, c1, c2]) / bin_size
+
+    return rate_func
+
+
+def sum_rate_models(rate_func_list):
+    """Combine several detectors' background rate functions into one (for N / P sets)."""
+    def rate_func(output_x):
+        output_x = np.atleast_1d(np.asarray(output_x, dtype=float))
+        return np.sum([f(output_x) for f in rate_func_list], axis=0)
+    rate_func.coef = np.sum([f.coef for f in rate_func_list], axis=0)
+    return rate_func
+
+
+def integrate_rate(rate_func, t_lo, t_hi, n_sample=2001):
+    """Integrate a background rate function over [t_lo, t_hi] -> expected background counts."""
+    if t_hi <= t_lo:
+        return 0.0
+    ts = np.linspace(t_lo, t_hi, n_sample)
+    return float(_trapezoid(rate_func(ts), ts))
+
+
+def iterative_bkg_fit(x_full, hist_full, real_total_duration, bin_size, p_value=DEFAULT_P_VALUE,
+                      label="", max_iter=50, verbose=True):
+    """
+    Iteratively fit background (used only by the trigger search):
+    fit, drop bins above the Poisson threshold, refit, until no new bin is dropped.
+    """
+    mask = np.ones(len(hist_full), dtype=bool)
+    background = None
+    threshold = None
+    for iteration in range(1, max_iter + 1):
+        x_fit = x_full[mask]
+        y_fit = hist_full[mask]
+        if len(y_fit) < 3:
+            print(f"[iterative_bkg_fit] {label}: WARNING - ran out of bins to fit at iteration "
+                  f"{iteration}; using last valid background/mask.")
+            break
+        background = fit_bkg(x_fit, y_fit, x_full)
+
+        threshold = poisson.ppf(1 - p_value/(real_total_duration/bin_size), background)
+        exceed = hist_full > threshold
+        new_mask = ~exceed
+        n_excluded_this_iter = int(np.sum(mask & ~new_mask))
+        n_excluded_total = int(np.sum(~new_mask))
+        if verbose:
+            print(f"[iterative_bkg_fit] {label} | iter {iteration}: "
+                  f"newly excluded={n_excluded_this_iter}, "
+                  f"total excluded so far={n_excluded_total} / {len(hist_full)} bins")
+        if np.array_equal(new_mask, mask):
+            if verbose:
+                print(f"[iterative_bkg_fit] {label}: converged after {iteration} iteration(s), "
+                      f"total excluded bins={n_excluded_total} / {len(hist_full)}")
+            break
+        mask = new_mask
+    else:
+        print(f"[iterative_bkg_fit] {label}: WARNING - reached max_iter={max_iter} without full convergence.")
+    return background, threshold, mask
+
+
+def find_crossing_time(cumsum, level, grid_origin, grid_bin, side='first', label="", log=print):
+    """
+    Time where the cumulative curve crosses `level` (right-hand edge of the crossing
+    interval). side='first' -> earliest crossing (T75/T95), 'last' -> latest (T05/T25).
+    """
+    crossings = np.where(np.diff(np.sign(cumsum - level)))[0]
+    if len(crossings) == 0:
+        raise TriggerError(f"No crossing found for {label} (level={level:.3f}); "
+                           f"cumulative curve range = [{np.min(cumsum):.3f}, {np.max(cumsum):.3f}].")
+    idx = crossings[0] if side == 'first' else crossings[-1]
+    t_cross = (idx + 1) * grid_bin + grid_origin
+    log(f"[crossing] {label}: level={level:9.3f}, {len(crossings)} crossing(s), "
+        f"taking the {side} one -> t={t_cross:.4f} s")
+    return t_cross
+
+
+#====================
+### helpers ###
+def time_origin(sensor_time, bkg_bin_size=BKG_BIN_SIZE):
+    """Earliest event time, floored onto the bkg_bin_size grid."""
+    t_min = min(np.min(t) for t in sensor_time if len(t) > 0)
+    return float(np.floor(t_min / bkg_bin_size) * bkg_bin_size)
+
+
+def energy_band_label(main_energy_band):
+    lo, hi = main_energy_band
+    return f'main{lo:g}-{hi:g}keV'
+
+
+def _savefig(fig, path, dpi):
+    fig.savefig(path, dpi=dpi)
+    plt.close(fig)
+
+
+#====================
+### main entry ###
+def run_trigger(sensor_time, sensor_energy, out_dir, file_tag,
+                p_value=DEFAULT_P_VALUE, main_energy_band=DEFAULT_MAIN_ENERGY_BAND,
+                utc_func=None, attitude_func=None,
+                dpi=DEFAULT_DPI, make_plots=True, plot_style=DEFAULT_PLOT_STYLE,
+                log=print, progress=None, is_cancelled=None):
+    """
+    Run the trigger search and report T50/T90 and source/background counts.
+
+    Parameters
+    ----------
+    sensor_time, sensor_energy : list of 8 arrays
+        Event times [s] and energies [keV] per detector, in SENSOR_NAMES order
+        ('NN', 'NP', 'NT', 'NB', 'PN', 'PP', 'PT', 'PB').
+    out_dir : str
+        Folder for the CSV outputs and figures (created if missing).
+    file_tag : str
+        Prefix of every output file name.
+    p_value : float
+        Poisson threshold p-value (the research script uses 0.001).
+    main_energy_band : (lo, hi)
+        Main energy band [keV] used for the trigger search, unit selection and T90.
+    utc_func : callable(abs_time) -> str, optional
+        Converts an absolute event time (same time axis as sensor_time) to UTC.
+    attitude_func : callable(abs_time) -> dict, optional
+        Returns attitude/orbit columns (e.g. X, Y, Z, Q1..Q4) at an absolute time.
+    log : callable(str)
+        Receives log lines.
+    progress : callable(step, total_steps, text), optional
+        Progress callback.
+    is_cancelled : callable() -> bool, optional
+        Checked between expensive steps; when True the run stops with TriggerError.
+    plot_style : 'light' or 'dark'
+        White-background or black-background figures.
+
+    Returns
+    -------
+    dict with the summary values, the output DataFrame and the written file paths.
+    """
+    if plot_style not in PLOT_STYLES:
+        raise ValueError(f'plot_style must be one of {list(PLOT_STYLES)}')
+    style, fg = PLOT_STYLES[plot_style]
+    # Use a local style so the global matplotlib style set elsewhere in the GUI
+    # (e.g. 'dark_background' by the old Localize backend) does not leak in.
+    with plt.style.context(style):
+        return _run_trigger(sensor_time, sensor_energy, out_dir, file_tag, p_value, main_energy_band,
+                            utc_func, attitude_func, dpi, make_plots, plot_style, fg,
+                            log, progress, is_cancelled)
+
+
+def _run_trigger(sensor_time, sensor_energy, out_dir, file_tag, p_value, main_energy_band,
+                 utc_func, attitude_func, dpi, make_plots, plot_style, fg,
+                 log, progress, is_cancelled):
+    os.makedirs(out_dir, exist_ok=True)
+    total_steps = 6
+
+    def report(step, text):
+        log(text)
+        if progress is not None:
+            progress(step, total_steps, text)
+
+    def check_cancel():
+        if is_cancelled is not None and is_cancelled():
+            raise TriggerError('Cancelled by user.')
+
+    n_energy_bins = len(ENERGY_BINS) - 1
+    energy_band_list = [(ENERGY_BINS[i], ENERGY_BINS[i + 1]) for i in range(n_energy_bins)]
+    out_files = []
+
+    def out_path(name):
+        path = os.path.join(out_dir, f'{file_tag}_{name}')
+        out_files.append(path)
+        return path
+
+    # ============================================================
+    # Step 1-2: Shift times by the origin and build the N / P sets
+    # ============================================================
+    report(1, 'Step 1/6: preparing data')
+    if len(sensor_time) != 8 or len(sensor_energy) != 8:
+        raise TriggerError('Expected 8 detectors of data.')
+    if all(len(t) == 0 for t in sensor_time):
+        raise TriggerError('Input file contains no events.')
+
+    origin = time_origin(sensor_time)
+    sensor_data = [np.asarray(t, dtype=float) - origin for t in sensor_time]
+    sensor_energy = [np.asarray(e, dtype=float) for e in sensor_energy]
+    real_total_duration = np.max(np.concatenate(sensor_data))
+
+    sensor_data.append(np.concatenate((sensor_data[0], sensor_data[1], sensor_data[2], sensor_data[3])))  # 'N'
+    sensor_data.append(np.concatenate((sensor_data[4], sensor_data[5], sensor_data[6], sensor_data[7])))  # 'P'
+    sensor_energy.append(np.concatenate((sensor_energy[0], sensor_energy[1], sensor_energy[2], sensor_energy[3])))
+    sensor_energy.append(np.concatenate((sensor_energy[4], sensor_energy[5], sensor_energy[6], sensor_energy[7])))
+
+    e_main_lo, e_main_hi = main_energy_band
+    sensor_data_main = [
+        sensor_data[i][(sensor_energy[i] >= e_main_lo) & (sensor_energy[i] < e_main_hi)]
+        for i in range(10)
+        ]
+    log(f'Time origin = {origin} s (all times below are relative to it), duration = {real_total_duration:.4f} s')
+    log(f'Main energy band = [{e_main_lo:g}, {e_main_hi:g}) keV: '
+        f'{len(sensor_data_main[8]) + len(sensor_data_main[9])} of '
+        f'{len(sensor_data[8]) + len(sensor_data[9])} events retained.')
+    if len(sensor_data_main[8]) + len(sensor_data_main[9]) == 0:
+        raise TriggerError('No events inside the main energy band.')
+
+    # ============================================================
+    # Step 3: Trigger search (main energy band only)
+    # ============================================================
+    report(2, 'Step 2/6: searching trigger (2 shifts x 13 bin sizes x 10 sensors)')
+    trigger_info = np.empty(shape=[0, 4])
+    n_combo = 2 * len(BIN_SIZE_LIST)
+    combo_idx = 0
+    for is_shift in range(2):
+        for bin_size in BIN_SIZE_LIST:
+            check_cancel()
+            combo_idx += 1
+            if progress is not None:
+                progress(2, total_steps, f'Step 2/6: trigger search {combo_idx}/{n_combo} '
+                                         f'(shift={is_shift}, bin={bin_size} s)')
+            shifter = is_shift * 0.5 * bin_size
+            # Complete bins only: a final bin that runs past the end of the data is dropped
+            # (as in Step 4), so a partially-filled bin can neither drag the background fit
+            # down nor be judged as a trigger. The edges are cut from the original arange so
+            # the kept edges are bit-identical to before. 1e-9 guards against float round-off
+            # when the duration is an exact multiple of the bin size.
+            n_trigger_bins = int(np.floor((real_total_duration - shifter) / bin_size + 1e-9))
+            if n_trigger_bins < 1:
+                continue
+            for data_idx in range(len(sensor_data_main)):
+                bin_edges = np.arange(shifter, real_total_duration + bin_size, bin_size)[:n_trigger_bins + 1]
+                hist, bin_edges = np.histogram(sensor_data_main[data_idx], bins=bin_edges, density=False)
+                x_full = bin_edges[:-1]
+                combo_label = f"shift={is_shift} bin_size={bin_size} sensor={SENSOR_LIST[data_idx]}(idx={data_idx})"
+                background, threshold, converged_mask = iterative_bkg_fit(
+                    x_full, hist, real_total_duration, bin_size, p_value=p_value,
+                    label=combo_label, verbose=False)
+
+                trigger_time_idx = np.nonzero(hist > threshold)[0]
+                trigger_time = x_full[trigger_time_idx]
+                if len(trigger_time) != 0:
+                    trigger_info_temp = (np.vstack((trigger_time,
+                                                    bin_size * np.ones(len(trigger_time)),
+                                                    (data_idx) * np.ones(len(trigger_time)).astype(int),
+                                                    is_shift * np.ones(len(trigger_time)).astype(int)))).T
+                    trigger_info = np.concatenate((trigger_info, trigger_info_temp), axis=0)
+                    log(f'  {combo_label}: {len(trigger_time)} triggering bin(s)')
+
+    if len(trigger_info) == 0:
+        raise TriggerError('No trigger found in any (shift, bin_size, sensor) combination.')
+
+    t_start_raw = float(np.min(trigger_info[:, 0]))
+    t_end_raw = float(np.max(trigger_info[:, 0] + trigger_info[:, 1]))
+    min_trigger_time_bin = float(np.min(trigger_info[:, 1]))
+
+    t_start = float(np.ceil(t_start_raw / BKG_BIN_SIZE) * BKG_BIN_SIZE)
+    t_end = float(np.ceil(t_end_raw / BKG_BIN_SIZE) * BKG_BIN_SIZE)
+
+    log("========== Trigger summary ==========")
+    log(f"  energy band used                             = [{e_main_lo:g}, {e_main_hi:g}) keV")
+    log(f"  number of triggering bins (all combinations) = {len(trigger_info)}")
+    log(f"  smallest triggering bin size                 = {min_trigger_time_bin} s")
+    log(f"  t_start (raw / snapped to {BKG_BIN_SIZE} s grid) = {t_start_raw:.4f} / {t_start:.4f} s")
+    log(f"  t_end   (raw / snapped to {BKG_BIN_SIZE} s grid) = {t_end_raw:.4f} / {t_end:.4f} s")
+    log("=====================================")
+
+    # ============================================================
+    # Step 4: Background level per detector (main band and each energy bin)
+    # ============================================================
+    check_cancel()
+    report(3, 'Step 3/6: fitting background')
+    n_bkg_bins = int(np.floor(real_total_duration / BKG_BIN_SIZE))
+    bkg_bin_edges = np.arange(n_bkg_bins + 1) * BKG_BIN_SIZE
+    bkg_bin_left = bkg_bin_edges[:-1]
+    bkg_bin_mid = bkg_bin_left + 0.5 * BKG_BIN_SIZE
+
+    burst_window_lo = max(0.0, t_start - BKG_EXCLUDE_BACKWARD)
+    burst_window_hi = min(bkg_bin_edges[-1], t_end + BKG_EXCLUDE_FORWARD)
+    bkg_fit_mask = (bkg_bin_left < burst_window_lo) | (bkg_bin_left >= burst_window_hi)
+
+    log(f"  bkg_bin_size = {BKG_BIN_SIZE} s, grid = [0, {bkg_bin_edges[-1]:.1f}] s -> {n_bkg_bins} bins")
+    log(f"  burst window (excluded) = [{burst_window_lo:.1f}, {burst_window_hi:.1f}] s, "
+        f"bins used for fitting = {int(np.sum(bkg_fit_mask))} / {n_bkg_bins} "
+        f"({int(np.sum(bkg_bin_left < burst_window_lo))} before + "
+        f"{int(np.sum(bkg_bin_left >= burst_window_hi))} after)")
+    if np.sum(bkg_bin_left < burst_window_lo) < 3 or np.sum(bkg_bin_left >= burst_window_hi) < 3:
+        log("[WARNING] Very few background bins on one side of the burst; the quadratic "
+            "background may be poorly constrained there.")
+
+    bkg_rate_func_main = []
+    bkg_rate_func_ebin = {}
+    bkg_hist_main = []
+
+    for sensor_idx in range(8):
+        hist_bkg, _ = np.histogram(sensor_data_main[sensor_idx], bins=bkg_bin_edges, density=False)
+        bkg_hist_main.append(hist_bkg)
+        rate_func = fit_bkg_rate_model(bkg_bin_mid[bkg_fit_mask], hist_bkg[bkg_fit_mask], BKG_BIN_SIZE)
+        bkg_rate_func_main.append(rate_func)
+
+        fitted = rate_func(bkg_bin_mid[bkg_fit_mask]) * BKG_BIN_SIZE
+        resid = hist_bkg[bkg_fit_mask] - fitted
+        log(f"  {SENSOR_LIST[sensor_idx]}: mean counts/bin={np.mean(hist_bkg[bkg_fit_mask]):.2f}, "
+            f"rate at t_start/t_end = {rate_func(t_start)[0]:.3f} / {rate_func(t_end)[0]:.3f} counts/s, "
+            f"residual RMS={np.sqrt(np.mean(resid**2)):.3f} "
+            f"(Poisson ~{np.sqrt(np.mean(hist_bkg[bkg_fit_mask])):.3f})")
+
+        for ebin_idx in range(n_energy_bins):
+            e_lo, e_hi = energy_band_list[ebin_idx]
+            energy_mask = (sensor_energy[sensor_idx] >= e_lo) & (sensor_energy[sensor_idx] < e_hi)
+            hist_e, _ = np.histogram(sensor_data[sensor_idx][energy_mask], bins=bkg_bin_edges, density=False)
+            bkg_rate_func_ebin[(sensor_idx, ebin_idx)] = fit_bkg_rate_model(
+                bkg_bin_mid[bkg_fit_mask], hist_e[bkg_fit_mask], BKG_BIN_SIZE)
+
+    bkg_rate_func_main.append(sum_rate_models([bkg_rate_func_main[i] for i in range(0, 4)]))  # 'N'
+    bkg_rate_func_main.append(sum_rate_models([bkg_rate_func_main[i] for i in range(4, 8)]))  # 'P'
+
+    bkg_coef_output = pd.DataFrame({
+        'Sensor': SENSOR_LIST,
+        'Energy Band [keV]': [f'{e_main_lo:g}-{e_main_hi:g}'] * len(SENSOR_LIST),
+        'c0 [counts/s]':   [f.coef[0] for f in bkg_rate_func_main],
+        'c1 [counts/s^2]': [f.coef[1] for f in bkg_rate_func_main],
+        'c2 [counts/s^3]': [f.coef[2] for f in bkg_rate_func_main],
+        'Rate at t_start [counts/s]': [f(t_start)[0] for f in bkg_rate_func_main],
+        'Rate at t_end [counts/s]':   [f(t_end)[0] for f in bkg_rate_func_main],
+        'Bkg Bin Size [s]': BKG_BIN_SIZE,
+        'Excluded From [s]': burst_window_lo,
+        'Excluded To [s]': burst_window_hi,
+        'first_trigger_time [s]': t_start_raw,
+        'Time Origin [s]': origin,
+        })
+    bkg_coef_path = out_path('bkgcoef.csv')
+    bkg_coef_output.to_csv(bkg_coef_path, index=False)
+
+    if make_plots:
+        fig_bkg, ax_bkg = plt.subplots(2, 4, figsize=(14, 6), sharex=True)
+        t_dense = np.linspace(0, bkg_bin_edges[-1], 2000)
+        for sensor_idx in range(8):
+            ax = ax_bkg[sensor_idx // 4, sensor_idx % 4]
+            ax.step(bkg_bin_left, bkg_hist_main[sensor_idx] / BKG_BIN_SIZE, where='post',
+                    color='#99ccff' if sensor_idx < 4 else '#ff9999', linewidth=0.8, zorder=1)
+            ax.axvspan(burst_window_lo, burst_window_hi, facecolor='gray', alpha=0.25, zorder=0)
+            ax.plot(t_dense, bkg_rate_func_main[sensor_idx](t_dense),
+                    color=fg, linestyle='--', linewidth=1.2, zorder=2)
+            ax.text(0.5, 0.92, SENSOR_LIST[sensor_idx], transform=ax.transAxes, color=fg,
+                    ha='center', va='center', fontweight='bold', fontsize=10, zorder=3)
+            ax.tick_params(axis='both', which='major', labelsize=9)
+        fig_bkg.supxlabel(f'Time - {origin:g} [s]', fontsize=10)
+        fig_bkg.supylabel('Count Rate [#/s]', fontsize=10)
+        fig_bkg.suptitle(f'Background fit, {e_main_lo:g}-{e_main_hi:g} keV '
+                         f'({BKG_BIN_SIZE} s bins, masked region shaded)', fontsize=11)
+        fig_bkg.tight_layout()
+        bkgfit_path = out_path(f'bkgfit_bkgBin_{BKG_BIN_SIZE}s.png')
+        _savefig(fig_bkg, bkgfit_path, dpi)
+
+    # ============================================================
+    # Step 4b: Multi-panel light curve plots
+    # ============================================================
+    check_cancel()
+    report(4, 'Step 4/6: plotting light curves')
+    first_trigger_time = t_start_raw
+    if make_plots:
+        if min_trigger_time_bin >= 0.1:
+            plot_bin_list = [min_trigger_time_bin, CUMULATIVE_BIN_SIZE]
+        else:
+            plot_bin_list = [min_trigger_time_bin, 0.1, CUMULATIVE_BIN_SIZE]
+        for bin_size in plot_bin_list:
+            _plot_multipanel_lightcurve(sensor_data_main, bkg_rate_func_main, bin_size,
+                                        real_total_duration, p_value, t_start, t_end,
+                                        first_trigger_time, out_path(f'lightcurve_bin_{bin_size}s.png'), dpi, fg)
+
+    # ============================================================
+    # Step 5: Cumulative light curve -> T50 / T90
+    # ============================================================
+    check_cancel()
+    report(5, 'Step 5/6: cumulative light curve, T50 / T90')
+    np_unit_indices = {'N': 8, 'P': 9}
+    np_total_src_count = {}
+    for unit_label, unit_idx in np_unit_indices.items():
+        n_obs = int(np.sum((sensor_data_main[unit_idx] >= burst_window_lo) & (sensor_data_main[unit_idx] < burst_window_hi)))
+        n_bkg = integrate_rate(bkg_rate_func_main[unit_idx], burst_window_lo, burst_window_hi)
+        np_total_src_count[unit_label] = n_obs - n_bkg
+        log(f'  unit {unit_label}: observed={n_obs}, background={n_bkg:.2f}, '
+            f'source={np_total_src_count[unit_label]:.2f} counts in [{burst_window_lo:.1f}, {burst_window_hi:.1f}] s')
+
+    selected_unit_label = max(np_total_src_count, key=np_total_src_count.get)
+    selected_unit_idx = np_unit_indices[selected_unit_label]
+    log(f'  selected unit for cumulative light curve: {selected_unit_label}')
+
+    window_front = max(0.0, t_start - TRIGGER_BACKWARD_TIME)
+    window_back = min(bkg_bin_edges[-1], t_end + TRIGGER_FORWARD_TIME)
+    n_cum_bins = int(round((window_back - window_front) / CUMULATIVE_BIN_SIZE))
+    cum_bin_edges = window_front + np.arange(n_cum_bins + 1) * CUMULATIVE_BIN_SIZE
+    cum_bin_left = cum_bin_edges[:-1]
+    cum_bin_mid = cum_bin_left + 0.5 * CUMULATIVE_BIN_SIZE
+
+    hist_cum, _ = np.histogram(sensor_data_main[selected_unit_idx], bins=cum_bin_edges, density=False)
+    bkg_cum = bkg_rate_func_main[selected_unit_idx](cum_bin_mid) * CUMULATIVE_BIN_SIZE
+    hist_src = hist_cum - bkg_cum
+    hist_src_cumsum = np.cumsum(hist_src)
+
+    n_pre_bins = int(round(TRIGGER_BACKWARD_TIME / CUMULATIVE_BIN_SIZE))
+    zero_point_residual = float(np.mean(hist_src_cumsum[:n_pre_bins])) if n_pre_bins > 0 else np.nan
+    total_flux = float(np.mean(
+        hist_src_cumsum[int(len(hist_src_cumsum) - (TRIGGER_FORWARD_TIME - TRIGGER_FORWARD_GAP)/CUMULATIVE_BIN_SIZE):]))
+    log(f"  window = [{window_front:.1f}, {window_back:.1f}] s ({n_cum_bins} bins), "
+        f"residual zero point = {zero_point_residual:.3f}, total_flux = {total_flux:.3f} counts")
+
+    T25 = find_crossing_time(hist_src_cumsum, total_flux * 0.25, window_front, CUMULATIVE_BIN_SIZE, side='last', label='T25', log=log)
+    T75 = find_crossing_time(hist_src_cumsum, total_flux * 0.75, window_front, CUMULATIVE_BIN_SIZE, side='first', label='T75', log=log)
+    T50 = T75 - T25
+    T05 = find_crossing_time(hist_src_cumsum, total_flux * 0.05, window_front, CUMULATIVE_BIN_SIZE, side='last', label='T05', log=log)
+    T95 = find_crossing_time(hist_src_cumsum, total_flux * 0.95, window_front, CUMULATIVE_BIN_SIZE, side='first', label='T95', log=log)
+    T90 = T95 - T05
+    log(f"  T05={T05:.3f} s, T25={T25:.3f} s, T75={T75:.3f} s, T95={T95:.3f} s")
+    log(f"  T50={T50:.3f} s, T90={T90:.3f} s")
+
+    if make_plots:
+        accumulative_path = out_path(f'accumulative_cumBin_{CUMULATIVE_BIN_SIZE}s_unit_{SENSOR_LIST[selected_unit_idx]}.png')
+        _plot_accumulative(cum_bin_left, hist_src_cumsum, total_flux, window_front, window_back,
+                           T05, T25, T75, T95, first_trigger_time, accumulative_path, dpi)
+        plot_paths = {'bkgfit': bkgfit_path, 'accumulative': accumulative_path}
+    else:
+        plot_paths = {}
+
+    # ============================================================
+    # Step 6: Source / background counts inside T90
+    # ============================================================
+    check_cancel()
+    report(6, 'Step 6/6: source / background counts in T90')
+    main_bkg_count_list = []
+    main_src_count_list = []
+    sensor_bkg_count_list = []
+    sensor_src_count_list = []
+    for sensor_idx in range(8):
+        t_main = sensor_data_main[sensor_idx]
+        n_obs = int(np.sum((t_main >= T05) & (t_main < T95)))
+        bkg_val = integrate_rate(bkg_rate_func_main[sensor_idx], T05, T95)
+        main_bkg_count_list.append(max(bkg_val, 0))
+        main_src_count_list.append(max(n_obs - bkg_val, 0))
+
+        bkg_counts_per_ebin = []
+        src_counts_per_ebin = []
+        for ebin_idx in range(n_energy_bins):
+            e_lo, e_hi = energy_band_list[ebin_idx]
+            energy_mask = (sensor_energy[sensor_idx] >= e_lo) & (sensor_energy[sensor_idx] < e_hi)
+            t_in_band = sensor_data[sensor_idx][energy_mask]
+
+            n_obs = int(np.sum((t_in_band >= T05) & (t_in_band < T95)))
+            bkg_val = integrate_rate(bkg_rate_func_ebin[(sensor_idx, ebin_idx)], T05, T95)
+            src_val = n_obs - bkg_val
+
+            bkg_counts_per_ebin.append(max(bkg_val, 0))
+            src_counts_per_ebin.append(max(src_val, 0))
+        sensor_bkg_count_list.append(bkg_counts_per_ebin)
+        sensor_src_count_list.append(src_counts_per_ebin)
+
+    band_summary = []
+    src_tot = sum(main_src_count_list)
+    bkg_tot = sum(main_bkg_count_list)
+    band_summary.append((f'{e_main_lo:g}-{e_main_hi:g} (main)', src_tot, bkg_tot,
+                         src_tot / np.sqrt(bkg_tot) if bkg_tot > 0 else np.nan))
+    for ebin_idx in range(n_energy_bins):
+        e_lo, e_hi = energy_band_list[ebin_idx]
+        src_tot = sum(sensor_src_count_list[s][ebin_idx] for s in range(8))
+        bkg_tot = sum(sensor_bkg_count_list[s][ebin_idx] for s in range(8))
+        band_summary.append((f'{int(e_lo)}-{int(e_hi)}', src_tot, bkg_tot,
+                             src_tot / np.sqrt(bkg_tot) if bkg_tot > 0 else np.nan))
+    for name, s, b, sig in band_summary:
+        log(f"  {name:>16} keV: all-detector SRC={s:9.2f}, BKG={b:9.2f}, SRC/sqrt(BKG)={sig:6.2f}")
+
+    # Trigger UTC and attitude come from the data instead of the simulation truth
+    trigger_utc = utc_func(t_start_raw + origin) if utc_func is not None else ''
+    trigger_mid_time = (T25 + T75)/2
+    attitude = attitude_func(trigger_mid_time + origin) if attitude_func is not None else {}
+
+    src_bkg_dict = {}
+    for sensor_idx, name in enumerate(SENSOR_NAMES):
+        src_bkg_dict[f'{name} SRC Count ({e_main_lo:g}-{e_main_hi:g}keV)'] = [main_src_count_list[sensor_idx]]
+    for sensor_idx, name in enumerate(SENSOR_NAMES):
+        src_bkg_dict[f'{name} BKG Count ({e_main_lo:g}-{e_main_hi:g}keV)'] = [main_bkg_count_list[sensor_idx]]
+    for sensor_idx, name in enumerate(SENSOR_NAMES):
+        for ebin_idx in range(n_energy_bins):
+            e_lo = int(energy_band_list[ebin_idx][0])
+            e_hi = int(energy_band_list[ebin_idx][1])
+            src_bkg_dict[f'{name} SRC Count ({e_lo}-{e_hi}keV)'] = [sensor_src_count_list[sensor_idx][ebin_idx]]
+    for sensor_idx, name in enumerate(SENSOR_NAMES):
+        for ebin_idx in range(n_energy_bins):
+            e_lo = int(energy_band_list[ebin_idx][0])
+            e_hi = int(energy_band_list[ebin_idx][1])
+            src_bkg_dict[f'{name} BKG Count ({e_lo}-{e_hi}keV)'] = [sensor_bkg_count_list[sensor_idx][ebin_idx]]
+
+    trigger_output = pd.DataFrame({
+        'Trigger UTC': [trigger_utc],
+        'Trigger Min Time Bin': [min_trigger_time_bin],
+        'T50': [round(T50, 3)],
+        'T90': [round(T90, 3)],
+        **src_bkg_dict,
+        **{k: [v] for k, v in attitude.items()},
+        # Extra information (not in the research output)
+        'Trigger Time [s]': [t_start_raw + origin],
+        'Trigger End Time [s]': [t_end_raw + origin],
+        'T05 [s]': [T05 + origin], 'T25 [s]': [T25 + origin],
+        'T75 [s]': [T75 + origin], 'T95 [s]': [T95 + origin],
+        'Selected Unit': [selected_unit_label],
+        'Main Energy Band [keV]': [f'{e_main_lo:g}-{e_main_hi:g}'],
+        'Threshold P-value': [p_value],
+        'Time Origin [s]': [origin],
+        })
+    trigger_output_path = out_path('trigger_output.csv')
+    trigger_output.to_csv(trigger_output_path, index=False)
+    log(f'Saved trigger output CSV ({trigger_output.shape[1]} columns): {trigger_output_path}')
+
+    return {
+        'trigger_output': trigger_output,
+        'trigger_output_path': trigger_output_path,
+        'out_dir': out_dir,
+        'files': out_files,
+        'trigger_utc': trigger_utc,
+        'trigger_time': t_start_raw + origin,
+        'trigger_end_time': t_end_raw + origin,
+        'min_trigger_time_bin': min_trigger_time_bin,
+        'selected_unit': selected_unit_label,
+        'T05': T05 + origin, 'T25': T25 + origin, 'T75': T75 + origin, 'T95': T95 + origin,
+        'T50': T50, 'T90': T90,
+        'band_summary': band_summary,
+        'main_energy_band': (e_main_lo, e_main_hi),
+        'p_value': p_value,
+        'time_origin': origin,
+        'plot_paths': plot_paths,
+        'plot_style': plot_style,
+    }
+
+
+#====================
+### plots ###
+def _plot_multipanel_lightcurve(sensor_data_main, bkg_rate_func_main, bin_size, real_total_duration,
+                                p_value, t_start, t_end, first_trigger_time, path, dpi, fg='black'):
+    """Research-style 2x5 light curve with the Step 4 background and threshold."""
+    bin_edges_full = np.arange(0, real_total_duration + bin_size, bin_size)
+    window_front_plot = t_start - TRIGGER_BACKWARD_TIME
+    window_back_plot = t_end + TRIGGER_FORWARD_TIME
+    sensor_data_for_plot = [
+        sensor_data_main[i][np.logical_and(sensor_data_main[i] >= window_front_plot,
+                                           sensor_data_main[i] <= window_back_plot)]
+        for i in range(10)
+        ]
+
+    plot_hist_list = []
+    for plot_order in PLOT_ORDER_LIST:
+        hist_plot, _ = np.histogram(sensor_data_for_plot[plot_order], bins=bin_edges_full, density=False)
+        plot_hist_list.append(hist_plot / bin_size)
+    single_indices = [0, 1, 2, 3, 5, 6, 7, 8]
+    set_indices = [4, 9]
+    plot_max_single_sensor = max(np.max(plot_hist_list[i]) for i in single_indices)
+    plot_max_sensor_set = max(np.max(plot_hist_list[i]) for i in set_indices)
+
+    fig1, ax1 = plt.subplots(2, 5, figsize=(10, 5))
+    bin_mid = bin_edges_full[:-1] + 0.5 * bin_size
+    for plot_idx, plot_order in enumerate(PLOT_ORDER_LIST):
+        ax = PLOT_AXS[plot_idx]
+        hist = np.append(plot_hist_list[plot_idx] * bin_size, plot_hist_list[plot_idx][-1] * bin_size)
+        ax1[ax[0], ax[1]].step(bin_edges_full - first_trigger_time, hist/bin_size, where='post',
+                               color=PLOT_COLOR_LIST[plot_idx], linewidth=1, zorder=1)
+        bkg_rate = bkg_rate_func_main[plot_order](bin_mid)
+        bkg_counts = bkg_rate * bin_size
+        threshold = poisson.ppf(1 - p_value/(real_total_duration/bin_size), bkg_counts)
+        ax1[ax[0], ax[1]].plot(bin_edges_full[:-1] - first_trigger_time, bkg_rate,
+                               linestyle='--', color=fg, linewidth=1, zorder=2)
+        ax1[ax[0], ax[1]].plot(bin_edges_full[:-1] - first_trigger_time, threshold/bin_size,
+                               linestyle=':', color=fg, linewidth=1, zorder=2)
+        ax1[ax[0], ax[1]].set_xlim([window_front_plot - first_trigger_time,
+                                    window_back_plot - first_trigger_time])
+        y_max = plot_max_single_sensor if plot_idx not in (4, 9) else plot_max_sensor_set
+        if y_max == 0:
+            y_max = 1
+        ax1[ax[0], ax[1]].set_ylim(0, y_max + 0.15 * y_max)
+        ax1[ax[0], ax[1]].tick_params(axis='both', which='major', labelsize=10)
+        if ax[0] == 0:
+            ax1[ax[0], ax[1]].set_xticklabels([])
+        ax1[ax[0], ax[1]].text(0.2, 0.9, f'{SENSOR_LIST[plot_order]}', color=fg, fontweight='bold',
+                               fontsize=10, horizontalalignment='center', verticalalignment='center',
+                               transform=ax1[ax[0], ax[1]].transAxes, zorder=3)
+    fig1.supxlabel('Time since trigger [s]', fontsize=10)
+    fig1.supylabel('Count Rate [#/s]', fontsize=10)
+    fig1.tight_layout()
+    _savefig(fig1, path, dpi)
+
+
+def _plot_accumulative(cum_bin_left, hist_src_cumsum, total_flux, window_front, window_back,
+                       T05, T25, T75, T95, first_trigger_time, path, dpi):
+    """Research-style cumulative light curve with T05/T25/T75/T95."""
+    fig = plt.figure()
+    plt.step(cum_bin_left - first_trigger_time, hist_src_cumsum, where='post', zorder=1)
+    for level in [0.0, 0.05, 0.25, 0.75, 0.95, 1.0]:
+        plt.hlines(y=total_flux * level, xmin=window_front-first_trigger_time, xmax=window_back-first_trigger_time,
+                   color='gray', linestyles=':', zorder=2)
+    ymax = np.max(hist_src_cumsum)
+    plt.vlines(x=T05 - first_trigger_time, ymin=0, ymax=ymax, color='r', linestyles='--', zorder=4)
+    plt.vlines(x=T25 - first_trigger_time, ymin=0, ymax=ymax, color='b', linestyles='--', zorder=3)
+    plt.vlines(x=T75 - first_trigger_time, ymin=0, ymax=ymax, color='b', linestyles='--', zorder=3)
+    plt.vlines(x=T95 - first_trigger_time, ymin=0, ymax=ymax, color='r', linestyles='--', zorder=4)
+    plt.xlabel('Time since trigger [s]')
+    plt.ylabel('Accumulative Count [#]')
+    fig.tight_layout()
+    _savefig(fig, path, dpi)
+
+
+#====================
+### decoder output -> trigger input ###
+# GUI sensor label -> detector name used by the algorithm
+# (better_trigger_localize/localization_functions.convert_DFcolumn_PN_to_MS)
+# P = Master (GTM ID 0), N = Slave (GTM ID 1)
+GUI_TO_DETECTOR = {
+    'M1': 'PP', 'M2': 'PT', 'M3': 'PB', 'M4': 'PN',
+    'S1': 'NN', 'S2': 'NT', 'S3': 'NB', 'S4': 'NP',
+}
+DETECTOR_TO_GUI = {v: k for k, v in GUI_TO_DETECTOR.items()}
+
+TIME_COLUMN = 'Relative Time'
+ENERGY_COLUMN = 'ADC'  # treated as keV for now
+SENSOR_COLUMN = 'Sensor Name'
+UTC_COLUMNS = ['Day of Year', 'Hour', 'Minute', 'Second', 'Subsecond']
+ATTITUDE_COLUMNS = ['X', 'Y', 'Z', 'Q1', 'Q2', 'Q3', 'Q4']
+
+# Unit of the 1-byte 'Subsecond' field of the sync packet.
+# NOT YET CONFIRMED against the ICD: assumed 1/256 s.
+SUBSECOND_UNIT_S = 1.0 / 256
+
+
+def load_events(csv_path):
+    """Read the decoder output. Returns a DataFrame."""
+    df = pd.read_csv(csv_path, sep=',')
+    missing = [c for c in (TIME_COLUMN, ENERGY_COLUMN, SENSOR_COLUMN) if c not in df.columns]
+    if missing:
+        raise ValueError(f'Input file is missing column(s): {", ".join(missing)}')
+    return df
+
+
+def slice_time(df, t0, t1):
+    """Keep events with t0 <= Relative Time <= t1 (same rule as slice_GTI)."""
+    return df[(df[TIME_COLUMN] >= t0) & (df[TIME_COLUMN] <= t1)]
+
+
+def split_detectors(df):
+    """Return (sensor_time, sensor_energy), 8 arrays each, in SENSOR_NAMES order.
+    Row order inside each detector follows the file."""
+    grouped = df.groupby(SENSOR_COLUMN, sort=False)
+    names = set(grouped.groups.keys())
+    sensor_time, sensor_energy = [], []
+    for det in SENSOR_NAMES:
+        gui_name = DETECTOR_TO_GUI[det]
+        if gui_name in names:
+            group = grouped.get_group(gui_name)
+            sensor_time.append(np.array(group[TIME_COLUMN]))
+            sensor_energy.append(np.array(group[ENERGY_COLUMN]))
+        else:
+            sensor_time.append(np.array([], dtype=float))
+            sensor_energy.append(np.array([], dtype=float))
+    return sensor_time, sensor_energy
+
+
+def year_from_filename(path):
+    """First 4-digit year (2000-2099) found in the file name, or None."""
+    match = re.search(r'(?<!\d)(20\d{2})(?!\d)', os.path.basename(path))
+    return int(match.group(1)) if match else None
+
+
+def _nearest_row(df, abs_time):
+    idx = (df[TIME_COLUMN] - abs_time).abs().idxmin()
+    return df.loc[idx]
+
+
+def make_utc_func(df, year):
+    """UTC of the sync time stamp of the event nearest to a given Relative Time."""
+    if not all(c in df.columns for c in UTC_COLUMNS):
+        return None
+
+    def utc_func(abs_time):
+        row = _nearest_row(df, abs_time)
+        doy, hour, minute, second = (int(row[c]) for c in UTC_COLUMNS[:4])
+        subsecond = float(row['Subsecond']) * SUBSECOND_UNIT_S
+        if year is None:
+            return f'????-DOY{doy:03d} {hour:02d}:{minute:02d}:{second + subsecond:09.6f}'
+        t = datetime(year, 1, 1) + timedelta(days=doy - 1, hours=hour, minutes=minute,
+                                             seconds=second + subsecond)
+        return t.strftime('%Y-%m-%d %H:%M:%S.%f')
+
+    return utc_func
+
+
+def make_attitude_func(df):
+    """Raw X, Y, Z, Q1..Q4 of the event nearest to a given Relative Time (no conversion)."""
+    cols = [c for c in ATTITUDE_COLUMNS if c in df.columns]
+    if not cols:
+        return None
+
+    def attitude_func(abs_time):
+        row = _nearest_row(df, abs_time)
+        return {c: row[c] for c in cols}
+
+    return attitude_func
+
+
+def output_dir_for(input_path, default_dir):
+    """Folder for the Find Trigger outputs.
+    If the input lies under a 'level_1' folder, the same sub-folder under the sibling
+    'level_2' is used, e.g. .../level_1/test/x.csv -> .../level_2/test/.
+    Otherwise default_dir is used."""
+    parts = list(os.path.abspath(os.path.dirname(input_path)).split(os.sep))
+    if 'level_1' in parts:
+        idx = len(parts) - 1 - parts[::-1].index('level_1')  # last 'level_1' in the path
+        parts[idx] = 'level_2'
+        return os.sep.join(parts) or os.sep
+    return os.path.abspath(default_dir)
+
+
+def output_tag(input_path, main_energy_band, time_slice=None):
+    """File prefix: <input name>_main<lo>-<hi>keV[_t<start>-<end>s].
+    Different energy bands / time slices never overwrite each other."""
+    base = os.path.basename(input_path)
+    lo, hi = main_energy_band
+    tag = f'{base}_main{lo:g}-{hi:g}keV'
+    if time_slice is not None:
+        tag += f'_t{time_slice[0]:g}-{time_slice[1]:g}s'
+    return tag

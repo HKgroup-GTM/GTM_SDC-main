@@ -15,11 +15,11 @@ from GTM_SDC_UI import Ui_MainWindow # ouput from pyuic5 -x xxx.ui -o xxx.py
 from GTM_SDC_UI_Controller_Flow import UiFlow
 from GTM_SDC_UI_Controller_Mtl_Cmd import UiMtlCmd
 from GTM_SDC_UI_Controller_Decoder import UiDecoder
-from localizer_v2.ui_localizer_v2 import UiLocalizerV2 # new Find Trigger; old UiLocalizer kept in GTM_SDC_UI_Controller_Localizer.py
+from GTM_SDC_UI_Controller_Localizer import UiLocalizer
 
 APP_VERSION = "2026a"
 
-class MainWindowController(QtWidgets.QMainWindow, UiFlow, UiMtlCmd, UiDecoder, UiLocalizerV2):
+class MainWindowController(QtWidgets.QMainWindow, UiFlow, UiMtlCmd, UiDecoder, UiLocalizer):
     def __init__(self):
 
         # Run __init__() in parent class
@@ -230,7 +230,7 @@ class MainWindowController(QtWidgets.QMainWindow, UiFlow, UiMtlCmd, UiDecoder, U
         self.ui.localize_grb_button.setEnabled(False)
         self.ui.localize_grb_button.clicked.connect(self.localize_start)
 
-        # New Find Trigger (localizer_v2): main energy band check box
-        self.localizer_v2_setup()
+        # Find Trigger: plot style, main energy band check box, Show Output Plots
+        self.find_setup()
 
         ### localizer_end ###

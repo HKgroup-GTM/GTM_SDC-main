@@ -9,7 +9,7 @@ Time and Energy are copied as text, unchanged, so they are parsed to exactly the
 same floating-point values as in the original file.
 
 Usage:
-    python -m localizer_v2.sim_to_gui_csv <lightcurve.csv> <output_science_pipeline.csv>
+    python GTM_SDC_Sim_To_GUI_CSV.py <lightcurve.csv> <output_science_pipeline.csv>
         [--utc 2026_05_03_16_46_01.434683]
 """
 
@@ -18,8 +18,7 @@ from datetime import datetime
 
 import pandas as pd
 
-from .adapter import DETECTOR_TO_GUI
-from .trigger_core import SENSOR_NAMES
+from GTM_SDC_UI_Controller_Localizer_Find_Backend import DETECTOR_TO_GUI, SENSOR_NAMES
 
 
 def convert(lightcurve_csv, output_csv, utc=None):
