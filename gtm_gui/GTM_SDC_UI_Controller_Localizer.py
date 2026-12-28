@@ -13,9 +13,10 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 from PyQt5.QtWidgets import QFileDialog
 
 from GTM_SDC_UI_Controller_Localizer_Find_Backend import *
-from GTM_SDC_UI_Controller_Localizer_Localize_Backend import *
 import GTM_SDC_UI_Controller_Localizer_Find_Backend as find_backend
 from GTM_SDC_UI_Controller_Localizer_Find_Thread import TriggerThread
+import GTM_SDC_UI_Controller_Localizer_Localize_Backend as localize_backend
+from GTM_SDC_UI_Controller_Localizer_Localize_Thread import LocalizeThread
 
 # Fallback output folder for Find Trigger. Inputs under level_1/<sub>/
 # are written to level_2/<sub>/ instead, see find_backend.output_dir_for().
@@ -95,6 +96,54 @@ class UiLocalizer(object):
         self.find_result_window = None
         self.find_plot_window = None
         self.find_last_plot_paths = {}
+        # last successful run: its inputs (run key) and result, to re-show it without recomputing
+        self.find_last_run_key = None
+        self.find_last_result = None
+
+    def localize_setup(self):
+        """Call once after find_setup(): adds the plot style and Show Location Plots
+        widgets to the Report Location box (geometry only; GTM_SDC_UI.py is left unchanged)."""
+        ui = self.ui
+        font = _ui_font()
+
+        # [Input GRB's Trigger Info.] / file name / line / [Plot: Light Dark] / [Localize GRB! | Show Location Plots]
+        ui.localize_input_file_button.setGeometry(QtCore.QRect(100, 32, 250, 36))
+        ui.localize_input_file_text.setGeometry(QtCore.QRect(10, 74, 430, 40))
+        ui.localize_line.setGeometry(QtCore.QRect(10, 116, 430, 16))
+
+        self.localize_plot_style_widget = QtWidgets.QWidget(ui.localize_group)
+        self.localize_plot_style_widget.setGeometry(QtCore.QRect(20, 132, 200, 26))
+        row = QtWidgets.QHBoxLayout(self.localize_plot_style_widget)
+        row.setContentsMargins(0, 0, 0, 0)
+        plot_label = QtWidgets.QLabel('Plot:')
+        self.localize_plot_light_radio = QtWidgets.QRadioButton('Light')
+        self.localize_plot_dark_radio = QtWidgets.QRadioButton('Dark')
+        for widget in (plot_label, self.localize_plot_light_radio, self.localize_plot_dark_radio):
+            widget.setFont(font)
+            row.addWidget(widget)
+        row.addStretch()
+        self.localize_plot_light_radio.setToolTip('Sky maps with a white background')
+        self.localize_plot_dark_radio.setToolTip('Sky maps with a black background')
+        (self.localize_plot_light_radio if localize_backend.DEFAULT_PLOT_STYLE == 'light'
+         else self.localize_plot_dark_radio).setChecked(True)
+
+        ui.localize_grb_button.setGeometry(QtCore.QRect(20, 164, 200, 38))
+        self.localize_show_plots_button = QtWidgets.QPushButton('Show Location Plots', ui.localize_group)
+        self.localize_show_plots_button.setFont(font)
+        self.localize_show_plots_button.setGeometry(QtCore.QRect(240, 164, 200, 38))
+        self.localize_show_plots_button.setToolTip('Show the all-sky and zoom-in sky maps of the last Localize GRB! run')
+        self.localize_show_plots_button.setEnabled(False)  # enabled after a successful localization
+        self.localize_show_plots_button.clicked.connect(self.localize_show_plots)
+
+        for widget in (self.localize_plot_style_widget, self.localize_show_plots_button):
+            widget.show()
+
+        self.localize_thread = None
+        self.localize_result_window = None
+        self.localize_plot_windows = {}   # plot style -> PlotViewerWindow (one window per style)
+        # last successful run: its input (run key) and result, to re-show it / draw another style
+        self.localize_last_run_key = None
+        self.localize_last_result = None
 
     ### localizer_setup_end ###
 
@@ -192,18 +241,74 @@ class UiLocalizer(object):
             
     def localize_input_file(self):
 
-        # Get input file
-        self.localize_input_data, _ = QFileDialog.getOpenFileName(self, "Open file", "./")
+        # Get input file (the Find Trigger output); start in the folder of the current one
+        start_dir = os.path.dirname(getattr(self, 'localize_cached_input_file', '') or '') or './'
+        self.localize_input_data, _ = QFileDialog.getOpenFileName(
+            self, "Open file", start_dir,
+            "Find Trigger output (*_trigger_output.csv);;CSV files (*.csv);;All files (*)")
 
         # Cache input file
         if len(self.localize_input_data) != 0: # with input file
-            self.localize_cached_input_file = self.localize_input_data
+            self.localize_set_input_file(self.localize_input_data)
 
-            # Print cached input file
-            self.ui.localize_input_file_text.setText(self.localize_cached_input_file)
+    def localize_set_input_file(self, path):
+        self.localize_cached_input_file = path
 
-            # Turn on relevant function
-            self.ui.localize_grb_button.setEnabled(True)
+        # Print cached input file
+        self.ui.localize_input_file_text.setText(self.localize_cached_input_file)
+
+        # Turn on relevant function; plots of the previous file no longer match
+        self.ui.localize_grb_button.setEnabled(True)
+        # Show Location Plots only for the result of this (unchanged) file
+        self.localize_show_plots_button.setEnabled(
+            self.localize_last_result is not None and self.localize_last_run_key == (path, _mtime(path)))
+
+    def localize_plot_style(self):
+        return 'dark' if self.localize_plot_dark_radio.isChecked() else 'light'
+
+    def localize_show_plots(self):
+        """Show the sky maps of the last localization in the selected plot style. A style not
+        drawn yet is drawn now from the kept fit (no refitting); each style has its own window."""
+        result = self.localize_last_result
+        if result is None:
+            return
+        style = self.localize_plot_style()
+
+        def titled_paths():
+            paths = []
+            for unit_result in result.get('unit_results', []):
+                unit = unit_result['unit'].capitalize()
+                plot_paths = unit_result.get('plot_paths', {}).get(style, {})
+                paths += [(f'{unit}: All-Sky Map', plot_paths.get('all_sky')),
+                          (f'{unit}: Zoom-in Sky Map', plot_paths.get('zoom'))]
+            return paths
+
+        paths = titled_paths()
+        if not paths or not all(path and os.path.exists(path) for _, path in paths):
+            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+            self.localize_show_plots_button.setEnabled(False)
+            try:
+                localize_backend.draw_sky_maps(result, style)
+            except Exception as error:
+                QtWidgets.QMessageBox.critical(self, 'Show Location Plots',
+                                               f'Drawing the {style} sky maps failed:\n{type(error).__name__}: {error}')
+                return
+            finally:
+                QtWidgets.QApplication.restoreOverrideCursor()
+                self.localize_show_plots_button.setEnabled(True)
+            self.localize_plot_windows.pop(style, None)  # files were redrawn: rebuild the window
+            paths = titled_paths()
+
+        paths = [(title, path) for title, path in paths if path and os.path.exists(path)]
+        if not paths:
+            QtWidgets.QMessageBox.warning(self, 'Show Location Plots', 'The sky maps were not found.')
+            return
+        window = self.localize_plot_windows.get(style)
+        if window is None:
+            window = PlotViewerWindow(paths, self,
+                                      window_title=f'Report Location - Sky Maps ({style.capitalize()})')
+            self.localize_plot_windows[style] = window
+        _raise_window(window)
             
     ### localizer_link_interface_end ###
 
@@ -274,6 +379,7 @@ class UiLocalizer(object):
     
     def find_search(self):
         if self.find_trigger_thread is not None and self.find_trigger_thread.isRunning():
+            _raise_window(self.find_result_window)
             return
 
         try:
@@ -283,6 +389,21 @@ class UiLocalizer(object):
         except ValueError as error:
             QtWidgets.QMessageBox.warning(self, 'Find Trigger', str(error))
             return
+
+        # Same input file (unchanged) and settings as the last finished run: show that result again
+        run_key = (self.find_cached_input_file, _mtime(self.find_cached_input_file),
+                   p_value, main_band, time_slice, self.find_plot_style())
+        last = self.find_last_result
+        if (run_key == self.find_last_run_key and last is not None and self.find_result_window is not None
+                and _mtime(last.get('trigger_output_path')) == last.get('_trigger_output_mtime')):
+            self.find_last_plot_paths = last.get('plot_paths', {})
+            self.find_show_plots_button.setEnabled(bool(self.find_last_plot_paths))
+            self.find_result_window.append_log(
+                '\n(Search GRB! again with the same input and settings: showing the last result, not recomputed.)')
+            _raise_window(self.find_result_window)
+            return
+        self.find_last_run_key = None
+        self.find_last_result = None
 
         self.find_result_window = TriggerResultWindow(self)
         self.find_result_window.show()
@@ -299,6 +420,7 @@ class UiLocalizer(object):
         thread.failed_signal.connect(self.find_search_failed)
         window.cancel_button.clicked.connect(thread.cancel)
 
+        self._find_pending_run_key = run_key
         self._find_set_running(True)
         thread.start()
 
@@ -307,6 +429,12 @@ class UiLocalizer(object):
         self.find_result_window.show_result(result)
         self.find_last_plot_paths = result.get('plot_paths', {})
         self.find_show_plots_button.setEnabled(bool(self.find_last_plot_paths))
+        result['_trigger_output_mtime'] = _mtime(result.get('trigger_output_path'))
+        self.find_last_run_key = self._find_pending_run_key
+        self.find_last_result = result
+        # The new trigger output becomes the input of Report Location (can still be changed)
+        if result.get('trigger_output_path'):
+            self.localize_set_input_file(result['trigger_output_path'])
         print('==============================')
         print('Can start to localize GRB!')
 
@@ -316,11 +444,56 @@ class UiLocalizer(object):
         QtWidgets.QMessageBox.critical(self.find_result_window, 'Find Trigger failed', message)
 
     def localize_start(self):
+        if self.localize_thread is not None and self.localize_thread.isRunning():
+            _raise_window(self.localize_result_window)
+            return
 
-        plt.style.use('dark_background')
+        # Same trigger output (unchanged) as the last finished run: show that result again.
+        # The plot style does not matter here: Show Location Plots draws a missing style.
+        run_key = (self.localize_cached_input_file, _mtime(self.localize_cached_input_file))
+        if (run_key == self.localize_last_run_key and self.localize_last_result is not None
+                and self.localize_result_window is not None
+                and all(os.path.exists(u['fitted_info_path']) for u in self.localize_last_result['unit_results'])):
+            self.localize_show_plots_button.setEnabled(True)
+            self.localize_result_window.append_log(
+                '\n(Localize GRB! again with the same trigger output: showing the last result, not recomputed. '
+                'Use Show Location Plots for the sky maps in the selected style.)')
+            _raise_window(self.localize_result_window)
+            return
+        self.localize_last_run_key = None
+        self.localize_last_result = None
+        for window in self.localize_plot_windows.values():
+            window.close()
+        self.localize_plot_windows = {}
 
-        localize_grb(self.localize_cached_input_file)
-    
+        self.localize_result_window = LocalizeResultWindow(self)
+        self.localize_result_window.show()
+
+        self.localize_thread = LocalizeThread(self.localize_cached_input_file, plot_style=self.localize_plot_style())
+        thread = self.localize_thread
+        window = self.localize_result_window
+        thread.log_signal.connect(window.append_log)
+        thread.progress_signal.connect(window.set_progress)
+        thread.finished_signal.connect(self.localize_finished)
+        thread.failed_signal.connect(self.localize_failed)
+        window.cancel_button.clicked.connect(thread.cancel)
+
+        self._localize_pending_run_key = run_key
+        self._localize_set_running(True)
+        thread.start()
+
+    def localize_finished(self, result):
+        self._localize_set_running(False)
+        self.localize_result_window.show_result(result)
+        self.localize_last_run_key = self._localize_pending_run_key
+        self.localize_last_result = result
+        self.localize_show_plots_button.setEnabled(bool(result.get('unit_results')))
+
+    def localize_failed(self, message):
+        self._localize_set_running(False)
+        self.localize_result_window.show_failure(message)
+        QtWidgets.QMessageBox.critical(self.localize_result_window, 'Report Location failed', message)
+
     ### localizer_run_end ###
 
     ### localizer_helpers ###
@@ -359,7 +532,37 @@ class UiLocalizer(object):
             raise ValueError('Slice Time must satisfy Start < End.')
         return (t0, t1)
 
+    def _localize_set_running(self, running):
+        # Find Trigger and Report Location both draw with matplotlib: never run them at the same time
+        if running:
+            self.localize_show_plots_button.setEnabled(False)
+        self.ui.localize_grb_button.setEnabled(not running)
+        self.ui.localize_input_file_button.setEnabled(not running)
+        self.ui.find_input_file_button.setEnabled(not running)
+        if running:
+            self.ui.find_search_grb_button.setEnabled(False)
+        elif getattr(self, 'find_cached_input_file', ''):
+            self.find_slice()  # restore the normal button state
+
     ### localizer_helpers_end ###
+
+
+def _mtime(path):
+    """Modification time of path, or None if it does not exist."""
+    try:
+        return os.path.getmtime(path)
+    except (OSError, TypeError):
+        return None
+
+
+def _raise_window(window):
+    """Show a (possibly closed or minimized) window again and bring it to the front."""
+    if window is None:
+        return
+    window.setWindowState(window.windowState() & ~QtCore.Qt.WindowMinimized)
+    window.show()
+    window.raise_()
+    window.activateWindow()
 
 
 def _ui_font():
@@ -390,9 +593,9 @@ class ScaledImageLabel(QtWidgets.QLabel):
 class PlotViewerWindow(QtWidgets.QWidget):
     """Separate window with one tab per output plot."""
 
-    def __init__(self, titled_paths, parent=None):
+    def __init__(self, titled_paths, parent=None, window_title='Find Trigger - Output Plots'):
         super().__init__(parent, QtCore.Qt.Window)
-        self.setWindowTitle('Find Trigger - Output Plots')
+        self.setWindowTitle(window_title)
         self.resize(1100, 600)
         layout = QtWidgets.QVBoxLayout(self)
         tabs = QtWidgets.QTabWidget()
@@ -513,3 +716,48 @@ class TriggerResultWindow(QtWidgets.QWidget):
     def open_output_folder(self):
         if self.out_dir:
             QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(self.out_dir))
+
+
+class LocalizeResultWindow(TriggerResultWindow):
+    """Same window as Find Trigger (progress bar, log, summary) for Report Location."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('Report Location - Result')
+
+    def show_result(self, result):
+        self.cancel_button.setEnabled(False)
+        self.progress_bar.setValue(self.progress_bar.maximum())
+        self.status_label.setText('Done: GRB localized.')
+        self.out_dir = result.get('out_dir')
+        self.open_folder_button.setEnabled(bool(self.out_dir))
+
+        rows = [
+            ('Trigger output CSV', result.get('trigger_output_path', '')),
+            ('Trigger UTC', result.get('trigger_utc', '')),
+            ('T50 / T90 [s]', f"{result.get('T50')} / {result.get('T90')}"),
+            ('SRC Master / Slave (50-300 keV)',
+             f"{result['src_count_sum_master']:.2f} / {result['src_count_sum_slave']:.2f}"),
+            ('Delta / 1-sigma', f"{result['delta_unit_counts']:.2f} / {result['unit_counts_sigma']:.2f}"),
+            ('Localized with', ' and '.join(result.get('units', []))),
+        ]
+        for u in result.get('unit_results', []):
+            name = u['unit'].capitalize()
+            rows += [
+                (f'{name}: RA / Dec [deg]', f"{u['fit_ra']:.3f} / {u['fit_dec']:.3f}"),
+                (f'{name}: spectrum (table)', f"{u['fit_spectrum_type']} ({u['fit_table']})"),
+                (f'{name}: N', f"{u['fit_N']:.4g}"),
+                (f'{name}: theta / phi (TASA) [deg]', f"{u['fit_theta']:.3f} / {u['fit_phi']:.3f}"),
+                (f'{name}: chi2 min', f"{u['chi2_min']:.3f}"),
+                (f'{name}: points inside 3 sigma', str(u['n_points_3sigma'])),
+            ]
+        rows += [
+            ('Sun placed at', result.get('sun_time', '')),
+            ('Output folder', result.get('out_dir', '')),
+        ]
+
+        self.summary_table.setRowCount(len(rows))
+        for i, (label, value) in enumerate(rows):
+            self.summary_table.setItem(i, 0, QtWidgets.QTableWidgetItem(label))
+            self.summary_table.setItem(i, 1, QtWidgets.QTableWidgetItem(str(value)))
+        self.summary_table.resizeColumnToContents(0)
