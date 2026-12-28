@@ -233,4 +233,7 @@ class MainWindowController(QtWidgets.QMainWindow, UiFlow, UiMtlCmd, UiDecoder, U
         # Find Trigger: plot style, main energy band check box, Show Output Plots
         self.find_setup()
 
+        # Report Location: plot style, Show Location Plots
+        self.localize_setup()
+
         ### localizer_end ###
